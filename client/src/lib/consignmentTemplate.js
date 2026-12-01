@@ -1,9 +1,9 @@
 // Consignment Excel template — one consignment per file.
 //
 // Sheet "Consignment":
-//   rows 1-7   header fields (label in column A, value in column B)
-//   row 9      table header: SKU Code | Product | Variant | Quantity
-//   rows 10+   every shippable SKU, pre-filled; the team types quantities only.
+//   rows 1-9   header fields (label in column A, value in column B)
+//   row 11     table header: SKU Code | Product | Variant | Quantity
+//   rows 12+   every shippable SKU, pre-filled; the team types quantities only.
 // Sheet "Destinations": the destination names the app accepts.
 // Sheet "How to fill": instructions.
 //
@@ -15,6 +15,8 @@ import { listShippableSkus } from "./shipmentConfig"
 
 const FIELD_LABELS = {
   dispatch_date: "Dispatch Date",
+  appointment_date: "Appointment Date",
+  confirmation: "Confirmed / Tentative",
   destination: "Destination",
   reference: "Reference / AWB",
   corrugation_boxes: "Corrugation Boxes Used",
@@ -33,6 +35,8 @@ export function downloadConsignmentTemplate(destinations = [], prefill = null) {
   const consignmentRows = [
     [B("NUBOKIND CONSIGNMENT")],
     [B(FIELD_LABELS.dispatch_date), prefill?.dispatch_date || "", "Format: YYYY-MM-DD, e.g. 2026-11-06"],
+    [B(FIELD_LABELS.appointment_date), prefill?.appointment_date || "", "Optional: day it lands at the destination, YYYY-MM-DD"],
+    [B(FIELD_LABELS.confirmation), prefill?.confirmation === "tentative" ? "Tentative" : "Confirmed", "Confirmed or Tentative"],
     [B(FIELD_LABELS.destination), prefill?.destination || "", "Must match a name on the Destinations sheet"],
     [B(FIELD_LABELS.reference), prefill?.reference || "", "Optional — AWB, PO or shipment ID"],
     [B(FIELD_LABELS.corrugation_boxes), prefill?.corrugation_boxes ?? "", "Number of outer cartons used"],
@@ -56,7 +60,7 @@ export function downloadConsignmentTemplate(destinations = [], prefill = null) {
       rows: [
         [B("How to fill this consignment template")],
         ["1. One file = one consignment."],
-        ["2. Fill Dispatch Date, Destination and Corrugation Boxes Used at the top of the Consignment sheet."],
+        ["2. Fill Dispatch Date, Destination and Corrugation Boxes Used at the top of the Consignment sheet. Appointment Date (when it lands) is optional; set Confirmed / Tentative to Tentative if the consignment may still change."],
         ["3. Type the number of units in the Quantity column for each SKU being shipped. Leave the rest blank."],
         ["4. Don't change the SKU Code column — the app matches rows by that code."],
         ["5. Save the file and upload it on the Stock Entry → Shipment or Consignments page."],
@@ -81,7 +85,7 @@ function toISODate(v) {
   return null
 }
 
-// Returns { destination, dispatch_date, reference, notes, corrugation_boxes, lines, errors }.
+// Returns { destination, dispatch_date, appointment_date, confirmation, reference, notes, corrugation_boxes, lines, errors }.
 // lines: [{ sku_key, variant_key, quantity, label }]. errors: string[] — if any
 // are present the caller should show them and not save.
 export async function parseConsignmentFile(file, destinations = []) {
@@ -112,6 +116,16 @@ export async function parseConsignmentFile(file, destinations = []) {
 
   const dispatch_date = toISODate(field(FIELD_LABELS.dispatch_date))
   if (dispatch_date === null) errors.push("Dispatch Date isn't a date. Use YYYY-MM-DD, e.g. 2026-11-06.")
+
+  // Both optional, so templates downloaded before these rows existed still load.
+  const appointment_date = toISODate(field(FIELD_LABELS.appointment_date))
+  if (appointment_date === null) errors.push("Appointment Date isn't a date. Use YYYY-MM-DD, e.g. 2026-11-08.")
+  else if (appointment_date && dispatch_date && appointment_date < dispatch_date) {
+    errors.push("Appointment Date can't be before the Dispatch Date.")
+  }
+  const rawConf = norm(field(FIELD_LABELS.confirmation))
+  const confirmation = rawConf === "" ? "" : ["confirmed", "tentative"].includes(rawConf) ? rawConf : null
+  if (confirmation === null) errors.push('Confirmed / Tentative must be "Confirmed" or "Tentative".')
 
   const rawCorr = field(FIELD_LABELS.corrugation_boxes)
   const corrugation_boxes = rawCorr === null || rawCorr === "" ? null : Number(rawCorr)
@@ -151,6 +165,8 @@ export async function parseConsignmentFile(file, destinations = []) {
   return {
     destination: dest?.name ?? "",
     dispatch_date: dispatch_date || "",
+    appointment_date: appointment_date || "",
+    confirmation: confirmation || "",
     reference: String(field(FIELD_LABELS.reference) ?? "").trim(),
     notes: String(field(FIELD_LABELS.notes) ?? "").trim(),
     corrugation_boxes,

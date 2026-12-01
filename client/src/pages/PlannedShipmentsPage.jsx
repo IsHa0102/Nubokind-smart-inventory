@@ -17,6 +17,8 @@ import { downloadConsignmentTemplate } from "../lib/consignmentTemplate"
 import TemplateButtons from "../components/ConsignmentTemplateButtons"
 import ChallanImport from "../components/ChallanImport"
 import ComponentMappingWarning from "../components/ComponentMappingWarning"
+import ConsignmentSchedule from "../components/ConsignmentSchedule"
+import { TRANSPORT_OPTIONS, defaultTransport } from "../lib/transport"
 
 // Lifecycle: stock is deducted the moment a consignment is logged.
 // scheduled (dispatch date still ahead) → dispatched (status flips on its date,
@@ -35,6 +37,23 @@ const statusStyles = {
 const statusLabel = {
   pending: "Pending", approved: "Approved", rejected: "Rejected",
   scheduled: "Scheduled", dispatched: "Dispatched", cancelled: "Cancelled",
+}
+
+// Confirmed / tentative (sql/009). Separate from status: status tracks where the
+// consignment is in its life; confirmation says how sure we are it will happen.
+// Tentative is a label for now; it deducts stock like a confirmed one.
+const CONFIRMATION_OPTIONS = [
+  { value: "confirmed", label: "Confirmed", on: "bg-emerald-600 text-white border-emerald-600" },
+  { value: "tentative", label: "Tentative", on: "bg-amber-500 text-white border-amber-500" },
+]
+const isTentative = (s) => s?.confirmation === "tentative"
+
+function TentativeBadge({ className = "" }) {
+  return (
+    <span className={`inline-flex rounded-full border border-dashed border-amber-400 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ${className}`}>
+      Tentative
+    </span>
+  )
 }
 
 // Local (India) date, not UTC: toISOString() would give yesterday before 5:30 am.
@@ -190,6 +209,11 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
   const [destination, setDestination] = useState(initialValues.destination ?? "")
   const [plannedDate, setPlannedDate] = useState(initialValues.planned_date ?? "")
   const [dispatchDate, setDispatchDate] = useState(initialValues.dispatch_date ?? today())
+  const [appointmentDate, setAppointmentDate] = useState(initialValues.appointment_date ?? "")
+  const [confirmation, setConfirmation] = useState(initialValues.confirmation ?? "confirmed")
+  // Follows the destination's default until someone picks a carrier by hand.
+  const [transport, setTransport] = useState(initialValues.transport || defaultTransport(initialValues.destination))
+  const [transportTouched, setTransportTouched] = useState(!!initialValues.transport)
   const [reference, setReference] = useState(initialValues.reference ?? "")
   const [corrugation, setCorrugation] = useState(initialValues.corrugation_boxes ?? "")
   const [notes, setNotes] = useState(initialValues.notes ?? "")
@@ -202,6 +226,11 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
   const [loadedNote, setLoadedNote] = useState("")
   const [sourceDocument, setSourceDocument] = useState(null)
   const [pendingAliases, setPendingAliases] = useState([])
+
+  const changeDestination = (name) => {
+    setDestination(name)
+    if (!transportTouched) setTransport(defaultTransport(name))
+  }
 
   const selectedProduct = SHIPMENT_PRODUCTS.find((p) => p.key === productKey)
   const isFuture = isDispatch && !!dispatchDate && dispatchDate > today()
@@ -229,8 +258,10 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
   const removeLine = (i) => setLines((prev) => prev.filter((_, idx) => idx !== i))
 
   const onTemplateLoaded = (t) => {
-    setDestination(t.destination)
+    changeDestination(t.destination)
     if (t.dispatch_date) { setDispatchDate(t.dispatch_date); setPlannedDate(t.dispatch_date) }
+    if (t.appointment_date) setAppointmentDate(t.appointment_date)
+    if (t.confirmation) setConfirmation(t.confirmation)
     setReference(t.reference)
     setNotes(t.notes)
     if (t.corrugation_boxes !== null) setCorrugation(String(t.corrugation_boxes))
@@ -241,7 +272,7 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
   }
 
   const onChallanApplied = (c) => {
-    if (c.destination) setDestination(c.destination)
+    if (c.destination) changeDestination(c.destination)
     if (c.dispatch_date) setDispatchDate(c.dispatch_date)
     setReference(c.reference || "")
     setNotes(c.notes || "")
@@ -260,6 +291,7 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
     if (isDispatch) {
       if (!dispatchDate) { setError("Please enter the dispatch date."); return }
       if (alreadySent && isFuture) { setError("This consignment is already dispatched — its date can't be in the future."); return }
+      if (appointmentDate && appointmentDate < dispatchDate) { setError("Appointment date can't be before the dispatch date."); return }
       const c = Number(corrugation)
       if (corrugation === "" || !Number.isInteger(c) || c < 0) { setError("Enter the corrugation boxes used (0 if none)."); return }
     }
@@ -270,6 +302,9 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
         destination,
         planned_date: plannedDate || null,
         dispatch_date: dispatchDate,
+        appointment_date: appointmentDate || null,
+        confirmation,
+        transport,
         reference,
         corrugation_boxes: Number(corrugation) || 0,
         notes,
@@ -299,14 +334,14 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
       <TemplateButtons
         destinations={destinations}
         onLoaded={onTemplateLoaded}
-        prefill={lines.length ? { destination, dispatch_date: dispatchDate, reference, notes, corrugation_boxes: corrugation, lines } : null}
+        prefill={lines.length ? { destination, dispatch_date: dispatchDate, appointment_date: appointmentDate, confirmation, reference, notes, corrugation_boxes: corrugation, lines } : null}
       />
       {loadedNote && <p className="text-xs font-medium text-emerald-700">✓ {loadedNote}</p>}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1">
           <label className="text-xs font-semibold text-slate-600">Destination *</label>
-          <select value={destination} onChange={(e) => setDestination(e.target.value)} className={inputCls}>
+          <select value={destination} onChange={(e) => changeDestination(e.target.value)} className={inputCls}>
             <option value="">Select destination…</option>
             {destinations.map((d) => <option key={d.id} value={d.name}>{d.name}</option>)}
           </select>
@@ -337,6 +372,52 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
 
         {isDispatch && (
           <>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-600">Appointment Date</label>
+              <input
+                type="date"
+                value={appointmentDate}
+                min={dispatchDate || undefined}
+                onChange={(e) => setAppointmentDate(e.target.value)}
+                className={inputCls}
+              />
+              <p className="text-[11px] text-slate-400">When it lands at the destination. Optional.</p>
+            </div>
+            <div className="space-y-1">
+              <span className="text-xs font-semibold text-slate-600">Confirmation</span>
+              <div role="radiogroup" aria-label="Confirmation" className="flex gap-2">
+                {CONFIRMATION_OPTIONS.map((o) => (
+                  <button
+                    key={o.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={confirmation === o.value}
+                    onClick={() => setConfirmation(o.value)}
+                    className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
+                      confirmation === o.value ? o.on : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"}`}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+              {confirmation === "tentative" && (
+                <p className="text-[11px] font-medium text-amber-700">Planned, may still change. Stock is still deducted.</p>
+              )}
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold text-slate-600">Transport</label>
+              <select
+                value={transport}
+                onChange={(e) => { setTransport(e.target.value); setTransportTouched(true) }}
+                className={inputCls}
+              >
+                <option value="">Select who carries it…</option>
+                {TRANSPORT_OPTIONS.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+              {!transportTouched && transport && (
+                <p className="text-[11px] text-slate-400">Usual carrier for {destination}. Change it if this one goes differently.</p>
+              )}
+            </div>
             <div className="space-y-1">
               <label className="text-xs font-semibold text-slate-600">Reference / AWB</label>
               <input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Optional" className={inputCls} />
@@ -526,11 +607,16 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
           {(isDispatched || isCancelled) && shipment.dispatch_date && (
             <p className="mt-0.5 text-sm font-medium text-indigo-600">Dispatched {formatPlainDate(shipment.dispatch_date)}</p>
           )}
+          {!isPlan && shipment.appointment_date && (
+            <p className="mt-0.5 text-sm font-medium text-emerald-700">Appointment {formatPlainDate(shipment.appointment_date)}</p>
+          )}
+          {!isPlan && shipment.transport && <p className="mt-0.5 text-xs text-slate-500">🚚 {shipment.transport}</p>}
           {shipment.reference && <p className="mt-0.5 text-xs text-slate-500">Ref: <span className="font-mono">{shipment.reference}</span></p>}
           {shipment.source_document && <p className="mt-0.5 text-xs text-slate-500">📄 {shipment.source_document}</p>}
           {shipment.notes && <p className="mt-1 text-sm text-slate-500">{shipment.notes}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!isPlan && isTentative(shipment) && <TentativeBadge className="px-2.5 py-1 text-xs" />}
           <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${statusStyles[shipment.status] || ""}`}>
             {statusLabel[shipment.status] || shipment.status}
           </span>
@@ -538,6 +624,8 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
             onClick={() => downloadConsignmentTemplate(destinations, {
               id: shipment.id, destination: shipment.destination,
               dispatch_date: shipment.dispatch_date || shipment.planned_date || "",
+              appointment_date: shipment.appointment_date || "",
+              confirmation: shipment.confirmation,
               reference: shipment.reference, notes: shipment.notes,
               corrugation_boxes: shipment.corrugation_boxes, lines,
             })}
@@ -787,11 +875,17 @@ export default function PlannedShipmentsPage() {
               <span className="text-slate-400 font-normal">#{s.id}</span> {s.destination}
             </p>
             <p className={`text-xs font-medium mt-0.5 ${s.dispatch_error && s.status === "scheduled" ? "text-rose-600" : "text-indigo-500"}`}>{dateLine}</p>
+            {s.appointment_date && s.status !== "cancelled" && (
+              <p className="text-xs font-medium text-emerald-700 mt-0.5">Appt {formatPlainDate(s.appointment_date)}</p>
+            )}
             <p className="text-xs text-slate-400 mt-0.5">{lines.length} SKU{lines.length !== 1 ? "s" : ""} · {units} units</p>
           </div>
-          <span className={`shrink-0 inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusStyles[s.status] || ""}`}>
-            {statusLabel[s.status] || s.status}
-          </span>
+          <div className="shrink-0 flex flex-col items-end gap-1">
+            <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusStyles[s.status] || ""}`}>
+              {statusLabel[s.status] || s.status}
+            </span>
+            {isTentative(s) && (s.status === "scheduled" || s.status === "dispatched") && <TentativeBadge />}
+          </div>
         </div>
       </button>
     )
@@ -801,6 +895,9 @@ export default function PlannedShipmentsPage() {
     destination: selected.destination,
     planned_date: selected.planned_date ?? "",
     dispatch_date: selected.dispatch_date ?? today(),
+    appointment_date: selected.appointment_date ?? "",
+    confirmation: selected.confirmation ?? "confirmed",
+    transport: selected.transport ?? "",
     reference: selected.reference ?? "",
     corrugation_boxes: selected.corrugation_boxes ?? "",
     notes: selected.notes ?? "",
@@ -936,6 +1033,15 @@ export default function PlannedShipmentsPage() {
           {renderRight()}
         </div>
       </div>
+
+      {!loading && (
+        <ConsignmentSchedule
+          shipments={shipments}
+          selectedId={selectedId}
+          onSelect={(id) => { select(id); window.scrollTo({ top: 0, behavior: "smooth" }) }}
+          onUpdated={(row) => setShipments((prev) => prev.map((s) => (s.id === row.id ? row : s)))}
+        />
+      )}
     </div>
   )
 }

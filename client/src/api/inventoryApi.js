@@ -1,3 +1,4 @@
+import { defaultTransport } from "../lib/transport"
 import { supabase } from "./supabaseClient"
 import { buildAllDeductions, makeComponentResolver, masterIdFor } from "../lib/shipmentConfig"
 
@@ -515,6 +516,9 @@ export const deletePlannedShipment = async (id) => {
 export const saveConsignment = async ({
   id = null, destination, dispatch_date, reference, notes, corrugation_boxes, lines, images = [],
   source_document = null,
+  appointment_date = null, // day it lands at the destination (sql/009)
+  confirmation = null,     // "confirmed" | "tentative"; null keeps the saved value (new → confirmed)
+  transport,               // carrier (sql/010); undefined → default for the destination
 }) => {
   const components = buildAllDeductions(
     lines.map((l) => ({ productKey: l.sku_key, variantKey: l.variant_key, qty: l.quantity }))
@@ -541,8 +545,33 @@ export const saveConsignment = async ({
     p_deductions: deductions,
     p_image_urls: imageUrls,
     p_source_document: source_document || null,
+    p_appointment_date: appointment_date || null,
+    p_confirmation: confirmation || null,
+    p_transport: (transport === undefined ? defaultTransport(destination) : transport) || null,
   })
   if (error) throw new Error(error.message)
+  return data
+}
+
+// Schedule-table edits: appointment date, carrier, confirmed / tentative.
+// None of these move stock, so a plain update is enough (no RPC, no delta).
+// The table's CHECK (sql/010) refuses an appointment before dispatch.
+export const updateConsignmentMeta = async (id, { appointment_date, transport, confirmation }) => {
+  const { data, error } = await supabase
+    .from("warehouse_planned_shipments")
+    .update({
+      appointment_date: appointment_date || null,
+      transport: transport || null,
+      confirmation,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", id)
+    .select("*, warehouse_planned_shipment_lines(*)")
+    .single()
+  if (error) {
+    if (/appointment_check/.test(error.message)) throw new Error("Appointment date can't be before the dispatch date.")
+    throw new Error(error.message)
+  }
   return data
 }
 

@@ -289,6 +289,14 @@ export function listShippableSkus() {
 }
 
 // Label stored on a consignment line, e.g. "Kiko No Drop Teether — KIKO TEETHER GREEN".
+// Short name for dense tables: just the variant ("Ele Teether Blue Green"),
+// or the product when it has no variants ("Sensory Mat").
+export function shortLineLabel(productKey, variantKey) {
+  const p = SHIPMENT_PRODUCTS.find((x) => x.key === productKey)
+  if (!p) return productKey
+  return p.variants?.find((x) => x.key === variantKey)?.label ?? p.label
+}
+
 export function lineLabel(productKey, variantKey) {
   const p = SHIPMENT_PRODUCTS.find((x) => x.key === productKey)
   if (!p) return productKey
