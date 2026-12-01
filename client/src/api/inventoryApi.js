@@ -553,26 +553,26 @@ export const saveConsignment = async ({
   return data
 }
 
-// Schedule-table edits: appointment date, carrier, confirmed / tentative.
-// None of these move stock, so a plain update is enough (no RPC, no delta).
-// The table's CHECK (sql/010) refuses an appointment before dispatch.
+// Schedule-table / detail-panel edits: appointment date, carrier, confirmed /
+// tentative (sql/011). Confirming deducts the full component list; switching
+// to tentative returns everything the consignment held. Lines and dates go
+// through saveConsignment. Returns { row, result } — row is the fresh
+// consignment with its lines, result has entries_written and short.
 export const updateConsignmentMeta = async (id, { appointment_date, transport, confirmation }) => {
-  const { data, error } = await supabase
+  const { data: result, error } = await supabase.rpc("warehouse_update_consignment_meta", {
+    p_id: id,
+    p_appointment_date: appointment_date || null,
+    p_transport: transport || null,
+    p_confirmation: confirmation || null,
+  })
+  if (error) throw new Error(error.message)
+  const { data: row, error: rowErr } = await supabase
     .from("warehouse_planned_shipments")
-    .update({
-      appointment_date: appointment_date || null,
-      transport: transport || null,
-      confirmation,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", id)
     .select("*, warehouse_planned_shipment_lines(*)")
+    .eq("id", id)
     .single()
-  if (error) {
-    if (/appointment_check/.test(error.message)) throw new Error("Appointment date can't be before the dispatch date.")
-    throw new Error(error.message)
-  }
-  return data
+  if (rowErr) throw new Error(rowErr.message)
+  return { row, result }
 }
 
 // Mark scheduled consignments whose date has arrived as dispatched (sql/006:

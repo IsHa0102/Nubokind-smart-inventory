@@ -11,6 +11,7 @@ import {
   cancelConsignment,
   runDueDispatches,
   saveChallanAliases,
+  updateConsignmentMeta,
 } from "../api/inventoryApi"
 import { SHIPMENT_PRODUCTS, buildAllDeductions, lineLabel, makeStockLookup } from "../lib/shipmentConfig"
 import { downloadConsignmentTemplate } from "../lib/consignmentTemplate"
@@ -20,7 +21,8 @@ import ComponentMappingWarning from "../components/ComponentMappingWarning"
 import ConsignmentSchedule from "../components/ConsignmentSchedule"
 import { TRANSPORT_OPTIONS, defaultTransport } from "../lib/transport"
 
-// Lifecycle: stock is deducted the moment a consignment is logged.
+// Lifecycle: stock is deducted the moment a confirmed consignment is logged
+// (or a tentative one is confirmed). Tentative ones hold no stock (sql/011).
 // scheduled (dispatch date still ahead) → dispatched (status flips on its date,
 // no stock moves then) → cancelled (stock returned). See sql/006.
 // pending / approved / rejected are legacy "plans": still shown and
@@ -41,7 +43,7 @@ const statusLabel = {
 
 // Confirmed / tentative (sql/009). Separate from status: status tracks where the
 // consignment is in its life; confirmation says how sure we are it will happen.
-// Tentative is a label for now; it deducts stock like a confirmed one.
+// Tentative holds no stock and never auto-dispatches; confirming deducts (sql/011).
 const CONFIRMATION_OPTIONS = [
   { value: "confirmed", label: "Confirmed", on: "bg-emerald-600 text-white border-emerald-600" },
   { value: "tentative", label: "Tentative", on: "bg-amber-500 text-white border-amber-500" },
@@ -197,6 +199,21 @@ function StockImpact({ lines, corrugation, original, scheduledFor }) {
   )
 }
 
+// Shown instead of StockImpact while the form is set to tentative.
+// returning = the consignment holds stock now (it was confirmed).
+function TentativeImpact({ returning }) {
+  return (
+    <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50 p-4">
+      <p className="text-sm font-semibold text-amber-800">
+        {returning ? "Switching to tentative returns everything this consignment took back into stock." : "Tentative: no stock is deducted."}
+      </p>
+      <p className="mt-0.5 text-xs text-amber-700">
+        Confirm it when it's final (here, from its detail panel, or in the Dispatch Schedule). Stock is deducted at that point.
+      </p>
+    </div>
+  )
+}
+
 // ── Shipment Form (plan / dispatch, create + edit) ─────────────────────────
 // mode "plan":     planned order, no stock change.
 // mode "dispatch": consignment; saving deducts stock now (or the delta when
@@ -234,6 +251,7 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
 
   const selectedProduct = SHIPMENT_PRODUCTS.find((p) => p.key === productKey)
   const isFuture = isDispatch && !!dispatchDate && dispatchDate > today()
+  const tentativeChoice = isDispatch && confirmation === "tentative"
 
   const addLine = () => {
     if (!productKey || !qty || Number(qty) <= 0) return
@@ -357,7 +375,7 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
               onChange={(e) => setDispatchDate(e.target.value)}
               className={inputCls}
             />
-            {isFuture && !alreadySent && (
+            {isFuture && !alreadySent && !tentativeChoice && (
               <p className="text-[11px] font-medium text-sky-700">
                 Future date — stock is deducted now; it shows as Scheduled and is marked dispatched on that day.
               </p>
@@ -392,16 +410,18 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
                     type="button"
                     role="radio"
                     aria-checked={confirmation === o.value}
+                    disabled={alreadySent && o.value === "tentative"}
+                    title={alreadySent && o.value === "tentative" ? "Already dispatched, so it can't be tentative" : undefined}
                     onClick={() => setConfirmation(o.value)}
                     className={`flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
-                      confirmation === o.value ? o.on : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"}`}
+                      confirmation === o.value ? o.on : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"} disabled:cursor-not-allowed disabled:opacity-40`}
                   >
                     {o.label}
                   </button>
                 ))}
               </div>
               {confirmation === "tentative" && (
-                <p className="text-[11px] font-medium text-amber-700">Planned, may still change. Stock is still deducted.</p>
+                <p className="text-[11px] font-medium text-amber-700">Planned, may still change. No stock is deducted until it's confirmed.</p>
               )}
             </div>
             <div className="space-y-1">
@@ -526,8 +546,9 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
         )}
       </div>
 
-      {isDispatch && (
-        <StockImpact lines={lines} corrugation={corrugation} original={original} scheduledFor={isFuture ? dispatchDate : null} />
+      {isDispatch && (tentativeChoice
+        ? <TentativeImpact returning={!!original} />
+        : <StockImpact lines={lines} corrugation={corrugation} original={original} scheduledFor={isFuture ? dispatchDate : null} />
       )}
 
       {error && <p className="text-sm text-rose-600">{error}</p>}
@@ -537,9 +558,11 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
           type="submit"
           disabled={submitting}
           className={`rounded-lg px-5 py-2 text-sm font-semibold text-white disabled:opacity-50 transition-colors ${
-            isFuture ? "bg-sky-600 hover:bg-sky-700" : isDispatch ? "bg-rose-600 hover:bg-rose-700" : "bg-indigo-600 hover:bg-indigo-700"}`}
+            tentativeChoice ? "bg-amber-500 hover:bg-amber-600" : isFuture ? "bg-sky-600 hover:bg-sky-700" : isDispatch ? "bg-rose-600 hover:bg-rose-700" : "bg-indigo-600 hover:bg-indigo-700"}`}
         >
-          {submitting ? "Saving…" : isFuture && !original ? `Deduct Stock · Ships ${formatPlainDate(dispatchDate)}` : submitLabel}
+          {submitting ? "Saving…"
+            : tentativeChoice ? (original ? "Mark Tentative & Return Stock" : "Save as Tentative · No Stock Change")
+            : isFuture && !original ? `Deduct Stock · Ships ${formatPlainDate(dispatchDate)}` : submitLabel}
         </button>
         <button type="button" onClick={onCancel} className="rounded-lg border border-slate-200 px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 transition-colors">
           Cancel
@@ -550,7 +573,7 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
 }
 
 // ── Detail Panel ────────────────────────────────────────────────────────────
-function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit, onDispatch, onCancelled }) {
+function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit, onDispatch, onCancelled, onConfirmed }) {
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null) // "delete" | "cancel"
   const [error, setError] = useState("")
@@ -561,6 +584,8 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
   const isCancelled = shipment.status === "cancelled"
   const isScheduled = shipment.status === "scheduled"
   const isPlan = !isDispatched && !isCancelled && !isScheduled
+  const tentative = isScheduled && isTentative(shipment)
+  const tentativeLate = tentative && !!shipment.dispatch_date && shipment.dispatch_date < today()
   const components = useMemo(
     () => componentsFor(lines, shipment.corrugation_boxes),
     [lines, shipment.corrugation_boxes]
@@ -582,6 +607,15 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
     onRemoved(shipment.id)
   })
 
+  const handleConfirm = () => run(async () => {
+    const { row, result } = await updateConsignmentMeta(shipment.id, {
+      appointment_date: shipment.appointment_date,
+      transport: shipment.transport,
+      confirmation: "confirmed",
+    })
+    await onConfirmed(row, result)
+  })
+
   const handleCancel = () => run(async () => {
     await cancelConsignment(shipment.id)
     await onCancelled()
@@ -599,7 +633,14 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
           {isPlan && shipment.planned_date && (
             <p className="mt-0.5 text-sm font-medium text-indigo-600">Ship by {formatPlainDate(shipment.planned_date)}</p>
           )}
-          {isScheduled && shipment.dispatch_date && (
+          {tentative && shipment.dispatch_date && (
+            <p className={`mt-0.5 text-sm font-medium ${tentativeLate ? "text-rose-600" : "text-amber-700"}`}>
+              {tentativeLate
+                ? `⚠ Planned for ${formatPlainDate(shipment.dispatch_date)} and still tentative. Confirm it, change the date, or cancel it.`
+                : `Planned for ${formatPlainDate(shipment.dispatch_date)}. Tentative, so no stock is deducted yet.`}
+            </p>
+          )}
+          {isScheduled && !tentative && shipment.dispatch_date && (
             <p className="mt-0.5 text-sm font-medium text-sky-700">
               Ships {formatPlainDate(shipment.dispatch_date)} — stock already deducted; marked dispatched that day
             </p>
@@ -683,11 +724,13 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
       </div>
 
       {/* Plan: feasibility. Scheduled / dispatched: what it took out of stock. */}
-      {isPlan ? (
+      {isPlan || tentative ? (
         <div className="space-y-2">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Stock Feasibility Check</p>
-          <FeasibilityCheck lines={lines} />
-          <p className="text-[11px] text-slate-400">Corrugation boxes are entered when you dispatch.</p>
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            {tentative ? "Stock check · nothing deducted yet" : "Stock Feasibility Check"}
+          </p>
+          <FeasibilityCheck lines={lines} corrugation={tentative ? shipment.corrugation_boxes : 0} />
+          {!tentative && <p className="text-[11px] text-slate-400">Corrugation boxes are entered when you dispatch.</p>}
         </div>
       ) : (isDispatched || isScheduled) && (
         <div className="space-y-1">
@@ -724,6 +767,12 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
             Mark as Dispatched →
           </button>
         )}
+        {tentative && (
+          <button onClick={handleConfirm} disabled={busy}
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
+            {busy ? "Confirming…" : "Confirm & Deduct Stock"}
+          </button>
+        )}
         {isScheduled && (
           <button onClick={onDispatch} disabled={busy}
             className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50">
@@ -747,7 +796,9 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
         {confirm === "cancel" && (
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-slate-600">
-              {isScheduled
+              {tentative
+                ? `Cancel tentative consignment #${shipment.id}? It holds no stock, so nothing moves.`
+                : isScheduled
                 ? `Cancel consignment #${shipment.id} before it ships? All its units go back into stock.`
                 : `Cancel consignment #${shipment.id}? All its units go back into stock.`}
             </span>
@@ -764,7 +815,9 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
           <button onClick={() => setConfirm("cancel")} className="text-xs text-rose-500 hover:text-rose-700">Cancel consignment (return stock)</button>
         )}
         {!confirm && isScheduled && (
-          <button onClick={() => setConfirm("cancel")} className="text-xs text-rose-500 hover:text-rose-700">Cancel consignment (return stock)</button>
+          <button onClick={() => setConfirm("cancel")} className="text-xs text-rose-500 hover:text-rose-700">
+            {tentative ? "Cancel consignment" : "Cancel consignment (return stock)"}
+          </button>
         )}
       </div>
     </div>
@@ -823,6 +876,12 @@ export default function PlannedShipmentsPage() {
     const res = await saveConsignment({ id, ...values })
     await refresh()
     select(res.id)
+    if (res.confirmation === "tentative") {
+      setFlash(res.entries_written > 0
+        ? `✓ Consignment #${res.id} is now tentative — ${res.entries_written} item${res.entries_written !== 1 ? "s" : ""} returned to stock.`
+        : `✓ Consignment #${res.id} saved as tentative — no stock deducted. Confirm it when it's final.`)
+      return
+    }
     // Short items are still deducted (stock goes into minus, sql/007).
     const short = res.short?.length
       ? ` ⚠ Short: ${res.short.map((s) => `${s.name} ${s.stock}`).join(", ")} — shown in minus on Inventory until restocked or recounted.`
@@ -846,7 +905,8 @@ export default function PlannedShipmentsPage() {
 
   const byDispatchDate = (a, b) => String(a.dispatch_date).localeCompare(String(b.dispatch_date)) || a.id - b.id
   const groups = [
-    ["Scheduled", shipments.filter((s) => s.status === "scheduled").sort(byDispatchDate)],
+    ["Tentative · no stock deducted", shipments.filter((s) => s.status === "scheduled" && isTentative(s)).sort(byDispatchDate)],
+    ["Scheduled", shipments.filter((s) => s.status === "scheduled" && !isTentative(s)).sort(byDispatchDate)],
     ["Dispatched", shipments.filter((s) => s.status === "dispatched")],
     ["Older plans", shipments.filter((s) => s.status === "pending" || s.status === "approved")],
     ["Rejected", shipments.filter((s) => s.status === "rejected")],
@@ -856,8 +916,12 @@ export default function PlannedShipmentsPage() {
   const renderCard = (s) => {
     const lines = s.warehouse_planned_shipment_lines || []
     const units = lines.reduce((sum, l) => sum + (l.quantity || 0), 0)
+    const tentativeLate = s.status === "scheduled" && isTentative(s) && s.dispatch_date < today()
+    const late = s.status === "scheduled" && (!!s.dispatch_error || tentativeLate)
     const dateLine = s.status === "scheduled"
-      ? `${s.dispatch_error ? "⚠ Overdue — " : "Ships "}${formatPlainDate(s.dispatch_date)}`
+      ? `${isTentative(s)
+          ? (tentativeLate ? "⚠ Still tentative — " : "Planned ")
+          : (s.dispatch_error ? "⚠ Overdue — " : "Ships ")}${formatPlainDate(s.dispatch_date)}`
       : s.status === "dispatched" || s.status === "cancelled"
         ? (s.dispatch_date ? `Dispatched ${formatPlainDate(s.dispatch_date)}` : formatDate(s.created_at))
         : (s.planned_date ? `Ship by ${formatPlainDate(s.planned_date)}` : formatDate(s.created_at))
@@ -874,7 +938,7 @@ export default function PlannedShipmentsPage() {
             <p className="text-sm font-semibold text-slate-900 truncate">
               <span className="text-slate-400 font-normal">#{s.id}</span> {s.destination}
             </p>
-            <p className={`text-xs font-medium mt-0.5 ${s.dispatch_error && s.status === "scheduled" ? "text-rose-600" : "text-indigo-500"}`}>{dateLine}</p>
+            <p className={`text-xs font-medium mt-0.5 ${late ? "text-rose-600" : "text-indigo-500"}`}>{dateLine}</p>
             {s.appointment_date && s.status !== "cancelled" && (
               <p className="text-xs font-medium text-emerald-700 mt-0.5">Appt {formatPlainDate(s.appointment_date)}</p>
             )}
@@ -909,7 +973,7 @@ export default function PlannedShipmentsPage() {
       return (
         <div className="space-y-4">
           <h3 className="text-base font-bold text-slate-900">
-            Log a Consignment <span className="text-xs font-normal text-slate-400">— stock is deducted as soon as you log it</span>
+            Log a Consignment <span className="text-xs font-normal text-slate-400">— confirmed ones deduct stock as soon as you log them; tentative ones don't</span>
           </h3>
           <ShipmentForm
             mode="dispatch"
@@ -940,8 +1004,8 @@ export default function PlannedShipmentsPage() {
             mode="dispatch"
             destinations={destinations}
             existing={shipments}
-            initialValues={{ ...selectedValues, dispatch_date: today() }}
-            original={selected.status === "scheduled" ? { lines: selectedValues.lines, corrugation: selected.corrugation_boxes } : null}
+            initialValues={{ ...selectedValues, dispatch_date: today(), confirmation: "confirmed" }}
+            original={selected.status === "scheduled" && !isTentative(selected) ? { lines: selectedValues.lines, corrugation: selected.corrugation_boxes } : null}
             onSubmit={handleSaveConsignment(selected.id)}
             onCancel={() => setView(null)}
             submitLabel="Confirm Dispatch & Deduct Stock"
@@ -954,16 +1018,24 @@ export default function PlannedShipmentsPage() {
       const scheduled = selected.status === "scheduled"
       return (
         <div className="space-y-4">
-          <h3 className="text-base font-bold text-slate-900">
-            Edit {dispatched || scheduled ? "Consignment" : "Plan"} #{selected.id} — {selected.destination}
-          </h3>
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Edit {dispatched || scheduled ? "Consignment" : "Plan"} #{selected.id} — {selected.destination}
+            </h3>
+            {(dispatched || scheduled) && !isTentative(selected) && (
+              <p className="mt-0.5 text-xs text-slate-500">
+                Change any quantity to what really went. Lower it and the difference goes back into stock; raise it and the extra is deducted.
+                Only the difference is logged in History. The appointment date can be changed here too.
+              </p>
+            )}
+          </div>
           <ShipmentForm
             key={`edit-${selected.id}`}
             mode={dispatched || scheduled ? "dispatch" : "plan"}
             destinations={destinations}
             existing={shipments}
             initialValues={selectedValues}
-            original={dispatched || scheduled ? { lines: selectedValues.lines, corrugation: selected.corrugation_boxes } : null}
+            original={(dispatched || scheduled) && !isTentative(selected) ? { lines: selectedValues.lines, corrugation: selected.corrugation_boxes } : null}
             alreadySent={dispatched}
             onSubmit={dispatched || scheduled ? handleSaveConsignment(selected.id) : handleEditPlan}
             onCancel={() => setView(null)}
@@ -983,6 +1055,13 @@ export default function PlannedShipmentsPage() {
           onRemoved={(id) => { setShipments((prev) => prev.filter((s) => s.id !== id)); select(null) }}
           onEdit={() => { setView("edit"); setFlash("") }}
           onDispatch={() => { setView("dispatch"); setFlash("") }}
+          onConfirmed={async (row, result) => {
+            setShipments((prev) => prev.map((s) => (s.id === row.id ? row : s)))
+            const short = result.short?.length
+              ? ` ⚠ Short: ${result.short.map((x) => `${x.name} ${x.stock}`).join(", ")} — shown in minus on Inventory until restocked or recounted.`
+              : ""
+            setFlash(`✓ Consignment #${row.id} confirmed — ${result.entries_written} item${result.entries_written !== 1 ? "s" : ""} deducted from stock and logged in History.${short}`)
+          }}
           onCancelled={async () => {
             await refresh()
             setFlash(`✓ Consignment #${selected.id} cancelled — stock returned.`)
@@ -997,7 +1076,7 @@ export default function PlannedShipmentsPage() {
       <div>
         <h2 className="text-2xl font-bold text-slate-900">Consignments</h2>
         <p className="text-sm text-slate-500">
-          Every consignment deducts its components from stock and logs them in History as soon as it is logged. Future-dated ones show as Scheduled until their dispatch date.
+          A confirmed consignment deducts its components from stock and logs them in History as soon as it is logged. Future-dated ones show as Scheduled until their dispatch date. Tentative ones hold no stock until they're confirmed.
         </p>
       </div>
 
@@ -1040,6 +1119,7 @@ export default function PlannedShipmentsPage() {
           selectedId={selectedId}
           onSelect={(id) => { select(id); window.scrollTo({ top: 0, behavior: "smooth" }) }}
           onUpdated={(row) => setShipments((prev) => prev.map((s) => (s.id === row.id ? row : s)))}
+          onEditFull={(id) => { select(id); setView("edit"); window.scrollTo({ top: 0, behavior: "smooth" }) }}
         />
       )}
     </div>

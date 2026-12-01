@@ -7,8 +7,9 @@ import { buildXlsx, downloadBlob } from "../lib/xlsx"
 // Dispatch schedule: every live consignment (scheduled / dispatched, confirmed
 // or tentative) as one row, in dispatch-date order. Mirrors the team's
 // shared sheet: Dispatch date · Platform · Product · Transport · Appointment.
-// Appointment, transport and confirmed/tentative can be edited in the row;
-// they never move stock. Lines and dates that do go through the full form.
+// Appointment, transport and confirmed/tentative can be edited in the row.
+// Confirming deducts stock; switching to tentative returns it (sql/011).
+// Lines and dates go through the full form.
 
 const localISO = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
@@ -25,13 +26,18 @@ function shortDate(iso) {
 }
 const weekday = (iso) => parse(iso).toLocaleDateString("en-GB", { weekday: "short" })
 
-// Dispatched without an appointment stays "upcoming" this long, so a load
+// Dispatched without an appointment stays "in transit" this long, so a load
 // whose slot was never entered doesn't vanish the day it leaves.
 const IN_TRANSIT_GRACE_DAYS = 14
 
-// Not landed yet: still to ship, slot ahead, or recently shipped with no slot.
-function isUpcoming(s, today, graceStart) {
-  if (s.status === "scheduled" || s.dispatch_date >= today) return true
+// Upcoming: not shipped yet. Every scheduled consignment, tentative ones
+// included (a tentative one stays scheduled even after its date passes).
+const isUpcoming = (s) => s.status === "scheduled"
+
+// In transit: shipped, not landed. Slot still ahead, or recently shipped
+// with no slot entered.
+function isInTransit(s, today, graceStart) {
+  if (s.status !== "dispatched") return false
   if (s.appointment_date) return s.appointment_date >= today
   return s.dispatch_date >= graceStart
 }
@@ -43,7 +49,8 @@ const linesOf = (s) =>
   }))
 
 const VIEWS = [
-  { key: "upcoming", label: "Upcoming & in transit" },
+  { key: "upcoming", label: "Upcoming" },
+  { key: "transit", label: "In transit" },
   { key: "all", label: "All" },
 ]
 const CONF_FILTERS = [
@@ -79,13 +86,14 @@ function ConfirmationBadge({ value }) {
     : <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">Confirmed</span>
 }
 
-function EditRow({ s, onCancel, onSaved }) {
+function EditRow({ s, onCancel, onSaved, onEditFull }) {
   const [appointment, setAppointment] = useState(s.appointment_date || "")
   const [transport, setTransport] = useState(s.transport || "")
   const [confirmation, setConfirmation] = useState(s.confirmation || "confirmed")
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
 
+  const was = s.confirmation || "confirmed"
   const save = async () => {
     if (appointment && appointment < s.dispatch_date) { setError("Appointment can't be before the dispatch date."); return }
     setSaving(true)
@@ -114,38 +122,70 @@ function EditRow({ s, onCancel, onSaved }) {
       <td className="px-3 py-2 align-top">
         <select value={confirmation} onChange={(e) => setConfirmation(e.target.value)} className={cls} aria-label="Confirmation">
           <option value="confirmed">Confirmed</option>
-          <option value="tentative">Tentative</option>
+          <option value="tentative" disabled={s.status === "dispatched"}>Tentative</option>
         </select>
+        {confirmation !== was && (
+          <p className="mt-1 text-[11px] font-medium text-amber-700">
+            {confirmation === "confirmed" ? "Saving deducts its stock now." : "Saving returns its stock."}
+          </p>
+        )}
         {error && <p className="mt-1 text-[11px] text-rose-600">{error}</p>}
       </td>
       <td className="px-3 py-2 align-top text-right whitespace-nowrap">
         <button type="button" onClick={save} disabled={saving}
           className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
-          {saving ? "…" : "Save"}
+          {saving ? "…" : confirmation === "confirmed" && was === "tentative" ? "Confirm" : "Save"}
         </button>
         <button type="button" onClick={onCancel} disabled={saving}
           className="ml-1 rounded-md px-2 py-1 text-xs text-slate-500 hover:bg-slate-100">
           Cancel
+        </button>
+        <button type="button" onClick={() => onEditFull(s.id)} disabled={saving}
+          className="mt-1.5 block w-full text-right text-[11px] font-medium text-indigo-600 hover:text-indigo-800">
+          Change quantities or dates →
         </button>
       </td>
     </>
   )
 }
 
-export default function ConsignmentSchedule({ shipments, selectedId, onSelect, onUpdated }) {
+export default function ConsignmentSchedule({ shipments, selectedId, onSelect, onUpdated, onEditFull }) {
   const [view, setView] = useState("upcoming")
   const [conf, setConf] = useState("all")
   const [editingId, setEditingId] = useState(null)
+  const [notice, setNotice] = useState("")
+
+  const handleSaved = ({ row, result }, before) => {
+    onUpdated(row)
+    setEditingId(null)
+    const n = result.entries_written
+    const items = `${n} item${n !== 1 ? "s" : ""}`
+    const short = result.short?.length ? ` ⚠ Short: ${result.short.map((x) => `${x.name} ${x.stock}`).join(", ")}.` : ""
+    setNotice(
+      before === "tentative" && row.confirmation === "confirmed" ? `✓ #${row.id} confirmed — ${items} deducted from stock.${short}`
+      : before !== "tentative" && row.confirmation === "tentative" ? `✓ #${row.id} is now tentative — ${items} returned to stock.`
+      : `✓ #${row.id} updated.`
+    )
+  }
 
   const today = todayISO()
 
-  const live = useMemo(() => {
+  const { byView, viewCounts } = useMemo(() => {
     const graceStart = daysAgoISO(IN_TRANSIT_GRACE_DAYS)
-    return shipments
+    const all = shipments
       .filter((s) => (s.status === "scheduled" || s.status === "dispatched") && s.dispatch_date)
-      .filter((s) => view === "all" || isUpcoming(s, today, graceStart))
       .sort((a, b) => a.dispatch_date.localeCompare(b.dispatch_date) || a.id - b.id)
-  }, [shipments, view, today])
+    const byView = {
+      upcoming: all.filter(isUpcoming),
+      transit: all.filter((s) => isInTransit(s, today, graceStart)),
+      all,
+    }
+    return {
+      byView,
+      viewCounts: { upcoming: byView.upcoming.length, transit: byView.transit.length, all: all.length },
+    }
+  }, [shipments, today])
+  const live = byView[view]
 
   const counts = useMemo(() => ({
     all: live.length,
@@ -173,7 +213,7 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
           s.transport || "",
           s.appointment_date ? shortDate(s.appointment_date) : "TBD",
           s.confirmation === "tentative" ? "Tentative" : "Confirmed",
-          s.status === "scheduled" ? "Scheduled" : "Dispatched",
+          s.confirmation === "tentative" ? "Not deducted" : s.status === "scheduled" ? "Scheduled" : "Dispatched",
           s.id,
         ]),
       ],
@@ -194,7 +234,7 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Segmented label="Which consignments" options={VIEWS} value={view} onChange={setView} />
+          <Segmented label="Which consignments" options={VIEWS} value={view} onChange={setView} counts={viewCounts} />
           <Segmented label="Confirmation" options={CONF_FILTERS} value={conf} onChange={setConf} counts={counts} />
           <button
             type="button"
@@ -207,9 +247,17 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
         </div>
       </div>
 
+      {notice && (
+        <p className={`border-b px-4 py-2 text-xs font-medium ${notice.includes("⚠") ? "border-amber-100 bg-amber-50 text-amber-800" : "border-emerald-100 bg-emerald-50 text-emerald-700"}`}>
+          {notice}
+        </p>
+      )}
+
       {rows.length === 0 ? (
         <p className="px-4 py-10 text-center text-sm text-slate-400">
-          {view === "upcoming" ? "Nothing shipping or in transit right now. Switch to All to see past consignments." : "No consignments yet."}
+          {view === "upcoming" ? "Nothing waiting to ship."
+            : view === "transit" ? "Nothing in transit right now."
+            : "No consignments yet."}
         </p>
       ) : (
         // Scrolls sideways on its own on a phone, so the page never does.
@@ -250,7 +298,7 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
                     <td className="px-3 py-2">
                       <p className="font-semibold text-slate-900 whitespace-nowrap">{shortDate(s.dispatch_date)}</p>
                       <p className="text-[11px] text-slate-400">
-                        {weekday(s.dispatch_date)} · {s.status === "scheduled" ? "Scheduled" : "Dispatched"}
+                        {weekday(s.dispatch_date)} · {tentative ? "No stock deducted" : s.status === "scheduled" ? "Scheduled" : "Dispatched"}
                       </p>
                     </td>
                     <td className="px-3 py-2">
@@ -277,7 +325,8 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
                       <EditRow
                         s={s}
                         onCancel={() => setEditingId(null)}
-                        onSaved={(row) => { onUpdated(row); setEditingId(null) }}
+                        onSaved={(res) => handleSaved(res, s.confirmation || "confirmed")}
+                        onEditFull={(id) => { setEditingId(null); onEditFull(id) }}
                       />
                     ) : (
                       <>
