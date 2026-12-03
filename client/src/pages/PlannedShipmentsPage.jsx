@@ -20,6 +20,8 @@ import ChallanImport from "../components/ChallanImport"
 import ComponentMappingWarning from "../components/ComponentMappingWarning"
 import ConsignmentSchedule from "../components/ConsignmentSchedule"
 import { TRANSPORT_OPTIONS, defaultTransport } from "../lib/transport"
+import { locationOptions, placeLabel, platformKey } from "../lib/locations"
+import LocationSelect from "../components/LocationSelect"
 
 // Lifecycle: stock is deducted the moment a confirmed consignment is logged
 // (or a tentative one is confirmed). Tentative ones hold no stock (sql/011).
@@ -63,6 +65,14 @@ const today = () => {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 }
+
+// Confirmed and dated today. The database marks it dispatched (stock already
+// left on logging), but pickup can be this evening, so it still counts as
+// upcoming: its date can move and it can be made tentative (sql/012).
+const isShippingToday = (s) =>
+  !isTentative(s) && (s.status === "scheduled" || s.status === "dispatched") && s.dispatch_date === today()
+// Dispatched on an earlier day: date and confirmation are history now.
+const hasLeft = (s) => s.status === "dispatched" && !!s.dispatch_date && s.dispatch_date < today()
 
 function formatDate(val) {
   return new Date(val).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
@@ -231,6 +241,8 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
   // Follows the destination's default until someone picks a carrier by hand.
   const [transport, setTransport] = useState(initialValues.transport || defaultTransport(initialValues.destination))
   const [transportTouched, setTransportTouched] = useState(!!initialValues.transport)
+  // City / feeder on the platform (sql/012), e.g. Blinkit → Sonepat.
+  const [location, setLocation] = useState(initialValues.location ?? "")
   const [reference, setReference] = useState(initialValues.reference ?? "")
   const [corrugation, setCorrugation] = useState(initialValues.corrugation_boxes ?? "")
   const [notes, setNotes] = useState(initialValues.notes ?? "")
@@ -244,10 +256,18 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
   const [sourceDocument, setSourceDocument] = useState(null)
   const [pendingAliases, setPendingAliases] = useState([])
 
-  const changeDestination = (name) => {
+  // A location belongs to a platform: switching Blinkit → Amazon drops it.
+  const changeDestination = (name, loc) => {
+    const nextLoc = loc !== undefined ? loc : platformKey(name) === platformKey(destination) ? location : ""
     setDestination(name)
-    if (!transportTouched) setTransport(defaultTransport(name))
+    setLocation(nextLoc)
+    if (!transportTouched) setTransport(defaultTransport(name, nextLoc))
   }
+  const changeLocation = (loc) => {
+    setLocation(loc)
+    if (!transportTouched) setTransport(defaultTransport(destination, loc))
+  }
+  const locOptions = useMemo(() => locationOptions(destination, existing), [destination, existing])
 
   const selectedProduct = SHIPMENT_PRODUCTS.find((p) => p.key === productKey)
   const isFuture = isDispatch && !!dispatchDate && dispatchDate > today()
@@ -290,7 +310,7 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
   }
 
   const onChallanApplied = (c) => {
-    if (c.destination) changeDestination(c.destination)
+    if (c.destination) changeDestination(c.destination, c.location || "")
     if (c.dispatch_date) setDispatchDate(c.dispatch_date)
     setReference(c.reference || "")
     setNotes(c.notes || "")
@@ -323,6 +343,7 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
         appointment_date: appointmentDate || null,
         confirmation,
         transport,
+        location,
         reference,
         corrugation_boxes: Number(corrugation) || 0,
         notes,
@@ -364,6 +385,22 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
             {destinations.map((d) => <option key={d.id} value={d.name}>{d.name}</option>)}
           </select>
         </div>
+
+        {isDispatch && destination && (
+          <div className="space-y-1">
+            <label htmlFor="consignment-location" className="text-xs font-semibold text-slate-600">Location</label>
+            <LocationSelect
+              id="consignment-location"
+              key={platformKey(destination)}
+              value={location}
+              options={locOptions}
+              onChange={changeLocation}
+              className={inputCls}
+              placeholder={locOptions.length ? "Select location…" : "Optional"}
+            />
+            {location && <p className="text-[11px] text-slate-400">Shows as {placeLabel(destination, location)}.</p>}
+          </div>
+        )}
 
         {isDispatch ? (
           <div className="space-y-1">
@@ -435,7 +472,7 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
                 {TRANSPORT_OPTIONS.map((t) => <option key={t} value={t}>{t}</option>)}
               </select>
               {!transportTouched && transport && (
-                <p className="text-[11px] text-slate-400">Usual carrier for {destination}. Change it if this one goes differently.</p>
+                <p className="text-[11px] text-slate-400">Usual carrier for {placeLabel(destination, location)}. Change it if this one goes differently.</p>
               )}
             </div>
             <div className="space-y-1">
@@ -585,6 +622,7 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
   const isScheduled = shipment.status === "scheduled"
   const isPlan = !isDispatched && !isCancelled && !isScheduled
   const tentative = isScheduled && isTentative(shipment)
+  const shipsToday = isShippingToday(shipment)
   const tentativeLate = tentative && !!shipment.dispatch_date && shipment.dispatch_date < today()
   const components = useMemo(
     () => componentsFor(lines, shipment.corrugation_boxes),
@@ -629,7 +667,8 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
           <p className="text-xs text-slate-400">
             {isPlan ? "Plan" : "Consignment"} #{shipment.id} · created {formatDate(shipment.created_at)}
           </p>
-          <h3 className="text-lg font-bold text-slate-900">{shipment.destination}</h3>
+          <h3 className="text-lg font-bold text-slate-900">{placeLabel(shipment.destination, shipment.location)}</h3>
+          {shipment.location && <p className="text-xs text-slate-400">{shipment.destination} · {shipment.location}</p>}
           {isPlan && shipment.planned_date && (
             <p className="mt-0.5 text-sm font-medium text-indigo-600">Ship by {formatPlainDate(shipment.planned_date)}</p>
           )}
@@ -640,12 +679,17 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
                 : `Planned for ${formatPlainDate(shipment.dispatch_date)}. Tentative, so no stock is deducted yet.`}
             </p>
           )}
-          {isScheduled && !tentative && shipment.dispatch_date && (
+          {shipsToday && (
+            <p className="mt-0.5 text-sm font-medium text-sky-700">
+              Ships today — stock already deducted. Pickup can still be later today; move the date if it slips.
+            </p>
+          )}
+          {isScheduled && !tentative && !shipsToday && shipment.dispatch_date && (
             <p className="mt-0.5 text-sm font-medium text-sky-700">
               Ships {formatPlainDate(shipment.dispatch_date)} — stock already deducted; marked dispatched that day
             </p>
           )}
-          {(isDispatched || isCancelled) && shipment.dispatch_date && (
+          {((isDispatched && !shipsToday) || isCancelled) && shipment.dispatch_date && (
             <p className="mt-0.5 text-sm font-medium text-indigo-600">Dispatched {formatPlainDate(shipment.dispatch_date)}</p>
           )}
           {!isPlan && shipment.appointment_date && (
@@ -658,8 +702,8 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {!isPlan && isTentative(shipment) && <TentativeBadge className="px-2.5 py-1 text-xs" />}
-          <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${statusStyles[shipment.status] || ""}`}>
-            {statusLabel[shipment.status] || shipment.status}
+          <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${shipsToday ? statusStyles.scheduled : statusStyles[shipment.status] || ""}`}>
+            {shipsToday ? "Ships today" : statusLabel[shipment.status] || shipment.status}
           </span>
           <button
             onClick={() => downloadConsignmentTemplate(destinations, {
@@ -905,9 +949,10 @@ export default function PlannedShipmentsPage() {
 
   const byDispatchDate = (a, b) => String(a.dispatch_date).localeCompare(String(b.dispatch_date)) || a.id - b.id
   const groups = [
+    ["Shipping today", shipments.filter(isShippingToday).sort(byDispatchDate)],
     ["Tentative · no stock deducted", shipments.filter((s) => s.status === "scheduled" && isTentative(s)).sort(byDispatchDate)],
-    ["Scheduled", shipments.filter((s) => s.status === "scheduled" && !isTentative(s)).sort(byDispatchDate)],
-    ["Dispatched", shipments.filter((s) => s.status === "dispatched")],
+    ["Scheduled", shipments.filter((s) => s.status === "scheduled" && !isTentative(s) && !isShippingToday(s)).sort(byDispatchDate)],
+    ["Dispatched", shipments.filter((s) => s.status === "dispatched" && !isShippingToday(s))],
     ["Older plans", shipments.filter((s) => s.status === "pending" || s.status === "approved")],
     ["Rejected", shipments.filter((s) => s.status === "rejected")],
     ["Cancelled", shipments.filter((s) => s.status === "cancelled")],
@@ -918,7 +963,9 @@ export default function PlannedShipmentsPage() {
     const units = lines.reduce((sum, l) => sum + (l.quantity || 0), 0)
     const tentativeLate = s.status === "scheduled" && isTentative(s) && s.dispatch_date < today()
     const late = s.status === "scheduled" && (!!s.dispatch_error || tentativeLate)
-    const dateLine = s.status === "scheduled"
+    const shipsToday = isShippingToday(s)
+    const dateLine = shipsToday ? "Ships today"
+      : s.status === "scheduled"
       ? `${isTentative(s)
           ? (tentativeLate ? "⚠ Still tentative — " : "Planned ")
           : (s.dispatch_error ? "⚠ Overdue — " : "Ships ")}${formatPlainDate(s.dispatch_date)}`
@@ -936,7 +983,7 @@ export default function PlannedShipmentsPage() {
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <p className="text-sm font-semibold text-slate-900 truncate">
-              <span className="text-slate-400 font-normal">#{s.id}</span> {s.destination}
+              <span className="text-slate-400 font-normal">#{s.id}</span> {placeLabel(s.destination, s.location)}
             </p>
             <p className={`text-xs font-medium mt-0.5 ${late ? "text-rose-600" : "text-indigo-500"}`}>{dateLine}</p>
             {s.appointment_date && s.status !== "cancelled" && (
@@ -945,8 +992,8 @@ export default function PlannedShipmentsPage() {
             <p className="text-xs text-slate-400 mt-0.5">{lines.length} SKU{lines.length !== 1 ? "s" : ""} · {units} units</p>
           </div>
           <div className="shrink-0 flex flex-col items-end gap-1">
-            <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusStyles[s.status] || ""}`}>
-              {statusLabel[s.status] || s.status}
+            <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${shipsToday ? statusStyles.scheduled : statusStyles[s.status] || ""}`}>
+              {shipsToday ? "Today" : statusLabel[s.status] || s.status}
             </span>
             {isTentative(s) && (s.status === "scheduled" || s.status === "dispatched") && <TentativeBadge />}
           </div>
@@ -962,6 +1009,7 @@ export default function PlannedShipmentsPage() {
     appointment_date: selected.appointment_date ?? "",
     confirmation: selected.confirmation ?? "confirmed",
     transport: selected.transport ?? "",
+    location: selected.location ?? "",
     reference: selected.reference ?? "",
     corrugation_boxes: selected.corrugation_boxes ?? "",
     notes: selected.notes ?? "",
@@ -997,7 +1045,7 @@ export default function PlannedShipmentsPage() {
       return (
         <div className="space-y-4">
           <h3 className="text-base font-bold text-slate-900">
-            Dispatch {selected.status === "scheduled" ? "Consignment" : "Plan"} #{selected.id} now — {selected.destination}
+            Dispatch {selected.status === "scheduled" ? "Consignment" : "Plan"} #{selected.id} now — {placeLabel(selected.destination, selected.location)}
           </h3>
           <ShipmentForm
             key={`dispatch-${selected.id}`}
@@ -1020,7 +1068,7 @@ export default function PlannedShipmentsPage() {
         <div className="space-y-4">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              Edit {dispatched || scheduled ? "Consignment" : "Plan"} #{selected.id} — {selected.destination}
+              Edit {dispatched || scheduled ? "Consignment" : "Plan"} #{selected.id} — {placeLabel(selected.destination, selected.location)}
             </h3>
             {(dispatched || scheduled) && !isTentative(selected) && (
               <p className="mt-0.5 text-xs text-slate-500">
@@ -1036,7 +1084,7 @@ export default function PlannedShipmentsPage() {
             existing={shipments}
             initialValues={selectedValues}
             original={(dispatched || scheduled) && !isTentative(selected) ? { lines: selectedValues.lines, corrugation: selected.corrugation_boxes } : null}
-            alreadySent={dispatched}
+            alreadySent={hasLeft(selected)}
             onSubmit={dispatched || scheduled ? handleSaveConsignment(selected.id) : handleEditPlan}
             onCancel={() => setView(null)}
             submitLabel={dispatched || scheduled ? "Save & Correct Stock" : "Save Changes"}

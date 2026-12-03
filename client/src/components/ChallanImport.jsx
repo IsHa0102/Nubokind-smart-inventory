@@ -4,6 +4,7 @@ import { readPdfItems } from "../lib/challan/pdfText"
 import { parseChallanItems, guessDestination, PLATFORM_LABEL } from "../lib/challan/parseChallan"
 import { matchRow, aliasesToLearn } from "../lib/challan/matchSku"
 import { SHIPMENT_PRODUCTS, lineLabel } from "../lib/shipmentConfig"
+import { detectLocation } from "../lib/locations"
 
 const BADGE = {
   exact:   ["Matched",       "bg-emerald-100 text-emerald-700"],
@@ -49,6 +50,8 @@ export default function ChallanImport({ destinations, existing = [], onApply }) 
         boxes: parsed.boxes,
         hints: parsed.hints,
         destination: guessDestination(parsed.platform, parsed.text, destinations)?.name ?? "",
+        // Blinkit feeder from the R.O. header / invoice ship-to; editable in the form.
+        location: detectLocation(parsed.platform, parsed.text),
       })
       setRows(parsed.rows.map((r, i) => {
         const m = matchRow(r, { platform: parsed.platform, ...ctx })
@@ -86,6 +89,7 @@ export default function ChallanImport({ destinations, existing = [], onApply }) 
     const platformLabel = PLATFORM_LABEL[draft.platform] || "Challan"
     onApply({
       destination: draft.destination,
+      location: draft.location,
       dispatch_date: draft.platform === "blinkit" ? "" : draft.challanDate,
       reference: draft.reference,
       corrugation_boxes: draft.boxes,
@@ -135,6 +139,9 @@ export default function ChallanImport({ destinations, existing = [], onApply }) 
               <option value="">Select…</option>
               {destinations.map((d) => <option key={d.id} value={d.name}>{d.name}</option>)}
             </select>
+            {draft.location && (
+              <span className="text-slate-500">· Location <span className="font-semibold text-slate-800">{draft.location}</span> <span className="text-slate-400">(from the document, change it in the form)</span></span>
+            )}
           </div>
 
           {draft.hints.map((h) => <p key={h} className="text-[11px] text-slate-500">ℹ {h}</p>)}

@@ -519,6 +519,7 @@ export const saveConsignment = async ({
   appointment_date = null, // day it lands at the destination (sql/009)
   confirmation = null,     // "confirmed" | "tentative"; null keeps the saved value (new → confirmed)
   transport,               // carrier (sql/010); undefined → default for the destination
+  location,                // city / feeder (sql/012); undefined keeps the saved value, "" clears it
 }) => {
   const components = buildAllDeductions(
     lines.map((l) => ({ productKey: l.sku_key, variantKey: l.variant_key, qty: l.quantity }))
@@ -547,23 +548,28 @@ export const saveConsignment = async ({
     p_source_document: source_document || null,
     p_appointment_date: appointment_date || null,
     p_confirmation: confirmation || null,
-    p_transport: (transport === undefined ? defaultTransport(destination) : transport) || null,
+    p_transport: (transport === undefined ? defaultTransport(destination, location) : transport) || null,
+    p_location: location === undefined || location === null ? null : String(location).trim(),
   })
   if (error) throw new Error(error.message)
   return data
 }
 
-// Schedule-table / detail-panel edits: appointment date, carrier, confirmed /
-// tentative (sql/011). Confirming deducts the full component list; switching
-// to tentative returns everything the consignment held. Lines and dates go
-// through saveConsignment. Returns { row, result } — row is the fresh
+// Schedule-table / detail-panel edits: dispatch date, location, appointment
+// date, carrier, confirmed / tentative (sql/011, sql/012). Confirming deducts
+// the full component list; switching to tentative returns everything the
+// consignment held. Moving the dispatch date moves no stock. Lines go through
+// saveConsignment. dispatch_date / location undefined keep the saved value;
+// location "" clears it. Returns { row, result } — row is the fresh
 // consignment with its lines, result has entries_written and short.
-export const updateConsignmentMeta = async (id, { appointment_date, transport, confirmation }) => {
+export const updateConsignmentMeta = async (id, { appointment_date, transport, confirmation, dispatch_date, location }) => {
   const { data: result, error } = await supabase.rpc("warehouse_update_consignment_meta", {
     p_id: id,
     p_appointment_date: appointment_date || null,
     p_transport: transport || null,
     p_confirmation: confirmation || null,
+    p_dispatch_date: dispatch_date || null,
+    p_location: location === undefined || location === null ? null : String(location).trim(),
   })
   if (error) throw new Error(error.message)
   const { data: row, error: rowErr } = await supabase

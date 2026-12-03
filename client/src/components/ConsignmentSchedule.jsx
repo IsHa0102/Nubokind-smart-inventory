@@ -2,14 +2,17 @@ import { useMemo, useState } from "react"
 import { updateConsignmentMeta } from "../api/inventoryApi"
 import { shortLineLabel } from "../lib/shipmentConfig"
 import { TRANSPORT_OPTIONS } from "../lib/transport"
+import { PLATFORM_LOCATIONS, locationOptions, placeLabel, platformKey } from "../lib/locations"
+import LocationSelect from "./LocationSelect"
 import { buildXlsx, downloadBlob } from "../lib/xlsx"
 
 // Dispatch schedule: every live consignment (scheduled / dispatched, confirmed
 // or tentative) as one row, in dispatch-date order. Mirrors the team's
 // shared sheet: Dispatch date · Platform · Product · Transport · Appointment.
-// Appointment, transport and confirmed/tentative can be edited in the row.
-// Confirming deducts stock; switching to tentative returns it (sql/011).
-// Lines and dates go through the full form.
+// Dispatch date, location, appointment, transport and confirmed/tentative can
+// be edited in the row. Confirming deducts stock; switching to tentative
+// returns it (sql/011). Moving the date moves no stock (sql/012). Quantities
+// go through the full form.
 
 const localISO = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
@@ -31,13 +34,17 @@ const weekday = (iso) => parse(iso).toLocaleDateString("en-GB", { weekday: "shor
 const IN_TRANSIT_GRACE_DAYS = 14
 
 // Upcoming: not shipped yet. Every scheduled consignment, tentative ones
-// included (a tentative one stays scheduled even after its date passes).
-const isUpcoming = (s) => s.status === "scheduled"
+// included (a tentative one stays scheduled even after its date passes), plus
+// anything dated today: it's marked dispatched, but pickup can be this evening.
+const isUpcoming = (s, today) => s.status === "scheduled" || s.dispatch_date === today
 
-// In transit: shipped, not landed. Slot still ahead, or recently shipped
-// with no slot entered.
+// Dispatched on an earlier day: its date and confirmation are history now.
+const hasLeft = (s, today) => s.status === "dispatched" && s.dispatch_date < today
+
+// In transit: shipped on an earlier day, not landed. Slot still ahead, or
+// recently shipped with no slot entered.
 function isInTransit(s, today, graceStart) {
-  if (s.status !== "dispatched") return false
+  if (!hasLeft(s, today)) return false
   if (s.appointment_date) return s.appointment_date >= today
   return s.dispatch_date >= graceStart
 }
@@ -86,7 +93,9 @@ function ConfirmationBadge({ value }) {
     : <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">Confirmed</span>
 }
 
-function EditRow({ s, onCancel, onSaved, onEditFull }) {
+function EditRow({ s, lines, today, shipments, onCancel, onSaved, onEditFull }) {
+  const [dispatchDate, setDispatchDate] = useState(s.dispatch_date || "")
+  const [location, setLocation] = useState(s.location || "")
   const [appointment, setAppointment] = useState(s.appointment_date || "")
   const [transport, setTransport] = useState(s.transport || "")
   const [confirmation, setConfirmation] = useState(s.confirmation || "confirmed")
@@ -94,12 +103,18 @@ function EditRow({ s, onCancel, onSaved, onEditFull }) {
   const [error, setError] = useState("")
 
   const was = s.confirmation || "confirmed"
+  const left = hasLeft(s, today)
+  const options = useMemo(() => locationOptions(s.destination, shipments), [s.destination, shipments])
   const save = async () => {
-    if (appointment && appointment < s.dispatch_date) { setError("Appointment can't be before the dispatch date."); return }
+    if (!dispatchDate) { setError("Enter the dispatch date."); return }
+    if (left && dispatchDate > today) { setError("Already dispatched, so the date can't be in the future."); return }
+    if (appointment && appointment < dispatchDate) { setError("Appointment can't be before the dispatch date."); return }
     setSaving(true)
     setError("")
     try {
-      onSaved(await updateConsignmentMeta(s.id, { appointment_date: appointment, transport, confirmation }))
+      onSaved(await updateConsignmentMeta(s.id, {
+        dispatch_date: dispatchDate, location, appointment_date: appointment, transport, confirmation,
+      }))
     } catch (e) {
       setError(e.message)
       setSaving(false)
@@ -110,6 +125,30 @@ function EditRow({ s, onCancel, onSaved, onEditFull }) {
   return (
     <>
       <td className="px-3 py-2 align-top">
+        <input type="date" value={dispatchDate} max={left ? today : undefined}
+          onChange={(e) => setDispatchDate(e.target.value)} className={cls} aria-label="Dispatch date" />
+        {dispatchDate !== s.dispatch_date && dispatchDate && (
+          <p className="mt-1 text-[11px] text-slate-500">
+            {confirmation === "tentative" ? "Moves the plan only." : "Moves the date only; stock stays deducted."}
+          </p>
+        )}
+      </td>
+      <td className="px-3 py-2 align-top">
+        <p className="mb-1 text-xs font-medium text-slate-900">{s.destination}</p>
+        <LocationSelect value={location} options={options} onChange={setLocation} className={cls}
+          placeholder={options.length ? "Location…" : "Location (optional)"} />
+      </td>
+      <td className="px-3 py-2">
+        <ul className="space-y-0.5">
+          {lines.map((l, j) => (
+            <li key={j} className="text-slate-700">
+              <span className="inline-block min-w-[2.5rem] font-semibold tabular-nums text-slate-900">{l.qty}</span>
+              {l.name}
+            </li>
+          ))}
+        </ul>
+      </td>
+      <td className="px-3 py-2 align-top">
         <select value={transport} onChange={(e) => setTransport(e.target.value)} className={cls} aria-label="Transport">
           <option value="">—</option>
           {TRANSPORT_OPTIONS.map((t) => <option key={t} value={t}>{t}</option>)}
@@ -117,12 +156,12 @@ function EditRow({ s, onCancel, onSaved, onEditFull }) {
         </select>
       </td>
       <td className="px-3 py-2 align-top">
-        <input type="date" value={appointment} min={s.dispatch_date} onChange={(e) => setAppointment(e.target.value)} className={cls} aria-label="Appointment date" />
+        <input type="date" value={appointment} min={dispatchDate || undefined} onChange={(e) => setAppointment(e.target.value)} className={cls} aria-label="Appointment date" />
       </td>
       <td className="px-3 py-2 align-top">
         <select value={confirmation} onChange={(e) => setConfirmation(e.target.value)} className={cls} aria-label="Confirmation">
           <option value="confirmed">Confirmed</option>
-          <option value="tentative" disabled={s.status === "dispatched"}>Tentative</option>
+          <option value="tentative" disabled={left}>Tentative</option>
         </select>
         {confirmation !== was && (
           <p className="mt-1 text-[11px] font-medium text-amber-700">
@@ -142,7 +181,7 @@ function EditRow({ s, onCancel, onSaved, onEditFull }) {
         </button>
         <button type="button" onClick={() => onEditFull(s.id)} disabled={saving}
           className="mt-1.5 block w-full text-right text-[11px] font-medium text-indigo-600 hover:text-indigo-800">
-          Change quantities or dates →
+          Change quantities →
         </button>
       </td>
     </>
@@ -155,16 +194,18 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
   const [editingId, setEditingId] = useState(null)
   const [notice, setNotice] = useState("")
 
-  const handleSaved = ({ row, result }, before) => {
+  const handleSaved = ({ row, result }, prev) => {
     onUpdated(row)
     setEditingId(null)
+    const before = prev.confirmation || "confirmed"
     const n = result.entries_written
     const items = `${n} item${n !== 1 ? "s" : ""}`
     const short = result.short?.length ? ` ⚠ Short: ${result.short.map((x) => `${x.name} ${x.stock}`).join(", ")}.` : ""
+    const moved = row.dispatch_date !== prev.dispatch_date ? ` Now ships ${shortDate(row.dispatch_date)}.` : ""
     setNotice(
-      before === "tentative" && row.confirmation === "confirmed" ? `✓ #${row.id} confirmed — ${items} deducted from stock.${short}`
+      (before === "tentative" && row.confirmation === "confirmed" ? `✓ #${row.id} confirmed — ${items} deducted from stock.${short}`
       : before !== "tentative" && row.confirmation === "tentative" ? `✓ #${row.id} is now tentative — ${items} returned to stock.`
-      : `✓ #${row.id} updated.`
+      : `✓ #${row.id} updated.`) + moved
     )
   }
 
@@ -176,7 +217,7 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
       .filter((s) => (s.status === "scheduled" || s.status === "dispatched") && s.dispatch_date)
       .sort((a, b) => a.dispatch_date.localeCompare(b.dispatch_date) || a.id - b.id)
     const byView = {
-      upcoming: all.filter(isUpcoming),
+      upcoming: all.filter((s) => isUpcoming(s, today)),
       transit: all.filter((s) => isInTransit(s, today, graceStart)),
       all,
     }
@@ -208,12 +249,12 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
         [B("Dispatch date"), B("Platform"), B("Product"), B("Transport"), B("Appointment date"), B("Confirmation"), B("Status"), B("#")],
         ...rows.map((s) => [
           shortDate(s.dispatch_date),
-          s.destination,
+          placeLabel(s.destination, s.location),
           linesOf(s).map((l) => `${l.qty} ${l.name}`).join(", "),
           s.transport || "",
           s.appointment_date ? shortDate(s.appointment_date) : "TBD",
           s.confirmation === "tentative" ? "Tentative" : "Confirmed",
-          s.confirmation === "tentative" ? "Not deducted" : s.status === "scheduled" ? "Scheduled" : "Dispatched",
+          s.confirmation === "tentative" ? "Not deducted" : s.dispatch_date === today ? "Ships today" : s.status === "scheduled" ? "Scheduled" : "Dispatched",
           s.id,
         ]),
       ],
@@ -295,10 +336,11 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
                       selectedId === s.id && !editing ? "bg-indigo-50" : ""} ${
                       tentative ? "border-l-4 border-l-amber-400" : "border-l-4 border-l-transparent"}`}
                   >
+                    {!editing && <>
                     <td className="px-3 py-2">
                       <p className="font-semibold text-slate-900 whitespace-nowrap">{shortDate(s.dispatch_date)}</p>
                       <p className="text-[11px] text-slate-400">
-                        {weekday(s.dispatch_date)} · {tentative ? "No stock deducted" : s.status === "scheduled" ? "Scheduled" : "Dispatched"}
+                        {weekday(s.dispatch_date)} · {tentative ? "No stock deducted" : s.dispatch_date === today ? "Ships today" : s.status === "scheduled" ? "Scheduled" : "Dispatched"}
                       </p>
                     </td>
                     <td className="px-3 py-2">
@@ -307,9 +349,11 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
                         onClick={(e) => { e.stopPropagation(); onSelect(s.id) }}
                         className="text-left font-medium text-slate-900 hover:text-indigo-700 focus:outline-none focus-visible:underline"
                       >
-                        {s.destination}
+                        {placeLabel(s.destination, s.location)}
                       </button>
-                      <p className="text-[11px] text-slate-400">#{s.id}</p>
+                      <p className="text-[11px] text-slate-400">
+                        #{s.id}{s.location ? <> · {s.destination}</> : PLATFORM_LOCATIONS[platformKey(s.destination)] && <> · <span className="text-rose-500">no location</span></>}
+                      </p>
                     </td>
                     <td className="px-3 py-2">
                       <ul className="space-y-0.5">
@@ -321,11 +365,15 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
                         ))}
                       </ul>
                     </td>
+                    </>}
                     {editing ? (
                       <EditRow
                         s={s}
+                        lines={lines}
+                        today={today}
+                        shipments={shipments}
                         onCancel={() => setEditingId(null)}
-                        onSaved={(res) => handleSaved(res, s.confirmation || "confirmed")}
+                        onSaved={(res) => handleSaved(res, s)}
                         onEditFull={(id) => { setEditingId(null); onEditFull(id) }}
                       />
                     ) : (
