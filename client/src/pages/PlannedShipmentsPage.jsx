@@ -12,6 +12,7 @@ import {
   runDueDispatches,
   saveChallanAliases,
   updateConsignmentMeta,
+  markConsignment,
 } from "../api/inventoryApi"
 import { SHIPMENT_PRODUCTS, buildAllDeductions, lineLabel, makeStockLookup } from "../lib/shipmentConfig"
 import { downloadConsignmentTemplate } from "../lib/consignmentTemplate"
@@ -60,6 +61,70 @@ function TentativeBadge({ className = "" }) {
   )
 }
 
+// Dispatched › Received marks (sql/013). On a card a done step is a plain tag
+// (undo lives in the detail panel, so a stray click can't undo it); in the
+// panel each done step shows when it happened and an Undo.
+function StepPills({ shipment: s, busy, onMark, compact = false }) {
+  const loaded = !!s.loaded_at
+  const received = !!s.received_at
+  const tentative = s.confirmation === "tentative"
+  const steps = [
+    {
+      key: "loaded", label: "Dispatched", done: loaded, at: s.loaded_at,
+      can: !loaded && !tentative && !s.dispatch_error,
+      undo: loaded && !received,
+      hint: tentative ? "Tentative — confirm it first" : s.dispatch_error ? "Stock couldn't be deducted — fix it first" : "Mark as loaded on the truck",
+    },
+    {
+      key: "received", label: "Received", done: received, at: s.received_at,
+      can: loaded && !received, undo: received,
+      hint: loaded ? "Mark as received at the warehouse" : "Mark it dispatched first",
+    },
+  ]
+  const size = compact ? "px-2 py-0.5 text-[11px]" : "px-3 py-1.5 text-xs"
+  return (
+    <div className={`flex flex-wrap items-center ${compact ? "gap-1" : "gap-2"}`}>
+      {steps.map((st, i) => (
+        <div key={st.key} className="flex items-center gap-1">
+          {i > 0 && <span className="text-xs text-slate-300">›</span>}
+          {st.done ? (
+            <span className={`inline-flex items-center gap-1 rounded-full font-semibold ${size} ${
+              st.key === "received" ? "bg-emerald-600 text-white" : "bg-indigo-600 text-white"
+            }`} title={`${st.label} ${new Date(st.at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}`}>
+              ✓ {st.label}
+              {!compact && <span className="font-normal opacity-80">· {new Date(st.at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</span>}
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={!st.can || busy}
+              title={st.hint}
+              onClick={(e) => { e.stopPropagation(); onMark(s, st.key, true) }}
+              className={`rounded-full border font-semibold transition-colors ${size} ${
+                st.can && !busy
+                  ? "border-slate-300 bg-white text-slate-600 hover:border-indigo-400 hover:text-indigo-700"
+                  : "border-dashed border-slate-200 text-slate-300 cursor-not-allowed"
+              }`}
+            >
+              {busy && st.can ? "…" : st.label}
+            </button>
+          )}
+          {!compact && st.undo && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onMark(s, st.key, false)}
+              className="text-[11px] text-slate-400 underline hover:text-slate-600"
+            >
+              Undo
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 // Local (India) date, not UTC: toISOString() would give yesterday before 5:30 am.
 const today = () => {
   const d = new Date()
@@ -73,6 +138,35 @@ const isShippingToday = (s) =>
   !isTentative(s) && (s.status === "scheduled" || s.status === "dispatched") && s.dispatch_date === today()
 // Dispatched on an earlier day: date and confirmation are history now.
 const hasLeft = (s) => s.status === "dispatched" && !!s.dispatch_date && s.dispatch_date < today()
+
+// Manual marks (sql/013). status "dispatched" flips by date alone; these record
+// what really happened: loaded_at = on the truck, received_at = warehouse has it.
+const isLive = (s) => s.status === "scheduled" || s.status === "dispatched"
+const isLoaded = (s) => !!s.loaded_at
+const isReceived = (s) => !!s.received_at
+// Date passed, stock gone on paper, but nobody marked it on the truck.
+const isNotLoaded = (s) => s.status === "dispatched" && !isLoaded(s) && !!s.dispatch_date && s.dispatch_date < today()
+
+// One badge per consignment: the furthest real stage it has reached.
+function badgeFor(s, { long = false } = {}) {
+  if (s.status === "cancelled" || !isLive(s)) return [statusLabel[s.status] || s.status, statusStyles[s.status] || ""]
+  if (isReceived(s)) return ["Received", "bg-emerald-100 text-emerald-700"]
+  if (isLoaded(s)) return [long ? "Dispatched · in transit" : "Dispatched", statusStyles.dispatched]
+  if (isNotLoaded(s)) return [long ? "Not marked dispatched" : "Not loaded", "bg-amber-100 text-amber-800"]
+  if (isShippingToday(s)) return [long ? "Ships today" : "Today", statusStyles.scheduled]
+  return [statusLabel.scheduled, statusStyles.scheduled]
+}
+
+// Left-list tabs follow the real stage. Received grows forever, so it pages.
+const LIST_TABS = [["active", "To ship"], ["transit", "In transit"], ["received", "Received"], ["closed", "Closed"]]
+const RECEIVED_PAGE = 25
+const tabOf = (s) =>
+  !isLive(s) ? "closed"
+    : isReceived(s) ? "received"
+    : isLoaded(s) ? "transit"
+    : "active"
+const monthLabel = (val) =>
+  val ? new Date(String(val).slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : "No date"
 
 function formatDate(val) {
   return new Date(val).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
@@ -610,7 +704,7 @@ function ShipmentForm({ mode = "plan", destinations, existing = [], initialValue
 }
 
 // ── Detail Panel ────────────────────────────────────────────────────────────
-function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit, onDispatch, onCancelled, onConfirmed }) {
+function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit, onDispatch, onCancelled, onConfirmed, onMark, marking }) {
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(null) // "delete" | "cancel"
   const [error, setError] = useState("")
@@ -689,8 +783,16 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
               Ships {formatPlainDate(shipment.dispatch_date)} — stock already deducted; marked dispatched that day
             </p>
           )}
-          {((isDispatched && !shipsToday) || isCancelled) && shipment.dispatch_date && (
+          {isDispatched && !shipsToday && !isLoaded(shipment) && shipment.dispatch_date && (
+            <p className="mt-0.5 text-sm font-medium text-amber-700">
+              Was due {formatPlainDate(shipment.dispatch_date)} — stock already deducted, but nobody marked it dispatched yet.
+            </p>
+          )}
+          {isDispatched && isLoaded(shipment) && shipment.dispatch_date && (
             <p className="mt-0.5 text-sm font-medium text-indigo-600">Dispatched {formatPlainDate(shipment.dispatch_date)}</p>
+          )}
+          {isCancelled && shipment.dispatch_date && (
+            <p className="mt-0.5 text-sm font-medium text-indigo-600">Dispatch date {formatPlainDate(shipment.dispatch_date)}</p>
           )}
           {!isPlan && shipment.appointment_date && (
             <p className="mt-0.5 text-sm font-medium text-emerald-700">Appointment {formatPlainDate(shipment.appointment_date)}</p>
@@ -702,8 +804,8 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {!isPlan && isTentative(shipment) && <TentativeBadge className="px-2.5 py-1 text-xs" />}
-          <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${shipsToday ? statusStyles.scheduled : statusStyles[shipment.status] || ""}`}>
-            {shipsToday ? "Ships today" : statusLabel[shipment.status] || shipment.status}
+          <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${badgeFor(shipment, { long: true })[1]}`}>
+            {badgeFor(shipment, { long: true })[0]}
           </span>
           <button
             onClick={() => downloadConsignmentTemplate(destinations, {
@@ -725,6 +827,13 @@ function DetailPanel({ shipment, destinations, onStatusChange, onRemoved, onEdit
           )}
         </div>
       </div>
+
+      {isLive(shipment) && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Progress</span>
+          <StepPills shipment={shipment} busy={marking} onMark={onMark} />
+        </div>
+      )}
 
       {isCancelled && (
         <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
@@ -878,6 +987,11 @@ export default function PlannedShipmentsPage() {
   // null | "new-consignment" | "edit" | "dispatch"
   const [view, setView] = useState(null)
   const [flash, setFlash] = useState("")
+  // Left list: lifecycle tab, free-text search, and how many dispatched rows to show.
+  const [listTab, setListTab] = useState("active")
+  const [query, setQuery] = useState("")
+  const [receivedLimit, setReceivedLimit] = useState(RECEIVED_PAGE)
+  const [markingId, setMarkingId] = useState(null)
 
   useEffect(() => {
     // Dispatch anything due today before listing, so statuses are current.
@@ -901,6 +1015,15 @@ export default function PlannedShipmentsPage() {
   }, [])
 
   const selected = shipments.find((s) => s.id === selectedId)
+
+  // Opening a consignment (from the URL or the schedule table) jumps to its tab.
+  const selectedTab = selected ? tabOf(selected) : null
+  const followKey = `${selectedId}:${selectedTab}`
+  const [followedKey, setFollowedKey] = useState(followKey)
+  if (followKey !== followedKey) {
+    setFollowedKey(followKey)
+    if (selectedTab) setListTab(selectedTab)
+  }
 
   const select = (id) => {
     setSelectedId(id)
@@ -948,23 +1071,76 @@ export default function PlannedShipmentsPage() {
   }
 
   const byDispatchDate = (a, b) => String(a.dispatch_date).localeCompare(String(b.dispatch_date)) || a.id - b.id
+  const newestFirst = (a, b) => String(b.dispatch_date || b.created_at).localeCompare(String(a.dispatch_date || a.created_at)) || b.id - a.id
+
+  const q = query.trim().toLowerCase().replace(/^#/, "")
+  const matches = (s) => !q || [s.id, s.destination, s.location, s.reference, s.transport]
+    .some((v) => v != null && String(v).toLowerCase().includes(q))
+  const visible = shipments.filter(matches)
+  const tabCounts = Object.fromEntries(LIST_TABS.map(([key]) => [key, visible.filter((s) => tabOf(s) === key).length]))
+  // A search looks across every tab; otherwise only the open tab is listed.
+  const inScope = (key) => !!q || listTab === key
+
+  const receivedAll = visible.filter((s) => tabOf(s) === "received")
+    .sort((a, b) => String(b.received_at).localeCompare(String(a.received_at)) || b.id - a.id)
+  const receivedShown = q ? receivedAll : receivedAll.slice(0, receivedLimit)
+  // Received history grows forever: split it by month so it stays scannable.
+  const receivedByMonth = []
+  for (const s of receivedShown) {
+    const label = monthLabel(s.received_at)
+    const last = receivedByMonth[receivedByMonth.length - 1]
+    if (last && last[0] === label) last[1].push(s)
+    else receivedByMonth.push([label, [s]])
+  }
+  // In transit: soonest appointment first, then oldest dispatch.
+  const byAppointment = (a, b) =>
+    String(a.appointment_date || "9999").localeCompare(String(b.appointment_date || "9999")) || byDispatchDate(a, b)
+  const toShip = visible.filter((s) => tabOf(s) === "active")
+
   const groups = [
-    ["Shipping today", shipments.filter(isShippingToday).sort(byDispatchDate)],
-    ["Tentative · no stock deducted", shipments.filter((s) => s.status === "scheduled" && isTentative(s)).sort(byDispatchDate)],
-    ["Scheduled", shipments.filter((s) => s.status === "scheduled" && !isTentative(s) && !isShippingToday(s)).sort(byDispatchDate)],
-    ["Dispatched", shipments.filter((s) => s.status === "dispatched" && !isShippingToday(s))],
-    ["Older plans", shipments.filter((s) => s.status === "pending" || s.status === "approved")],
-    ["Rejected", shipments.filter((s) => s.status === "rejected")],
-    ["Cancelled", shipments.filter((s) => s.status === "cancelled")],
+    ...(inScope("active") ? [
+      ["Not marked dispatched", toShip.filter(isNotLoaded).sort(byDispatchDate)],
+      ["Shipping today", toShip.filter(isShippingToday).sort(byDispatchDate)],
+      ["Tentative · no stock deducted", toShip.filter((s) => s.status === "scheduled" && isTentative(s)).sort(byDispatchDate)],
+      ["Scheduled", toShip.filter((s) => s.status === "scheduled" && !isTentative(s) && !isShippingToday(s)).sort(byDispatchDate)],
+    ] : []),
+    ...(inScope("transit") ? [
+      ["In transit", visible.filter((s) => tabOf(s) === "transit").sort(byAppointment)],
+    ] : []),
+    ...(inScope("received") ? receivedByMonth.map(([label, list]) => [`Received · ${label}`, list]) : []),
+    ...(inScope("closed") ? [
+      ["Older plans", visible.filter((s) => s.status === "pending" || s.status === "approved").sort(newestFirst)],
+      ["Rejected", visible.filter((s) => s.status === "rejected").sort(newestFirst)],
+      ["Cancelled", visible.filter((s) => s.status === "cancelled").sort(newestFirst)],
+    ] : []),
   ]
+  const hiddenReceived = inScope("received") && !q ? receivedAll.length - receivedShown.length : 0
+  const nothingListed = groups.every(([, list]) => list.length === 0)
+
+  const markStep = async (s, step, done) => {
+    setMarkingId(s.id)
+    try {
+      const row = await markConsignment(s.id, step, done)
+      setShipments((prev) => prev.map((x) => (x.id === row.id ? row : x)))
+      setFlash(done
+        ? `✓ Consignment #${row.id} marked ${step === "loaded" ? "dispatched — it's on the truck" : "received"}.`
+        : `✓ Consignment #${row.id}: ${step === "loaded" ? "Dispatched" : "Received"} mark removed.`)
+    } catch (e) {
+      setFlash(`⚠ ${e.message}`)
+    } finally {
+      setMarkingId(null)
+    }
+  }
 
   const renderCard = (s) => {
     const lines = s.warehouse_planned_shipment_lines || []
     const units = lines.reduce((sum, l) => sum + (l.quantity || 0), 0)
     const tentativeLate = s.status === "scheduled" && isTentative(s) && s.dispatch_date < today()
-    const late = s.status === "scheduled" && (!!s.dispatch_error || tentativeLate)
-    const shipsToday = isShippingToday(s)
-    const dateLine = shipsToday ? "Ships today"
+    const late = (s.status === "scheduled" && (!!s.dispatch_error || tentativeLate)) || isNotLoaded(s)
+    const dateLine = isReceived(s) ? `Received ${formatDate(s.received_at)}`
+      : isLoaded(s) ? `Dispatched ${formatDate(s.loaded_at)}`
+      : isShippingToday(s) ? "Ships today"
+      : isNotLoaded(s) ? `⚠ Was due ${formatPlainDate(s.dispatch_date)}`
       : s.status === "scheduled"
       ? `${isTentative(s)
           ? (tentativeLate ? "⚠ Still tentative — " : "Planned ")
@@ -972,33 +1148,41 @@ export default function PlannedShipmentsPage() {
       : s.status === "dispatched" || s.status === "cancelled"
         ? (s.dispatch_date ? `Dispatched ${formatPlainDate(s.dispatch_date)}` : formatDate(s.created_at))
         : (s.planned_date ? `Ship by ${formatPlainDate(s.planned_date)}` : formatDate(s.created_at))
+    const [badge, badgeClass] = badgeFor(s)
+    const busy = markingId === s.id
     return (
-      <button
+      <div
         key={s.id}
+        role="button"
+        tabIndex={0}
         onClick={() => select(s.id)}
-        className={`w-full text-left rounded-xl border p-3 transition-all ${
+        onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); select(s.id) } }}
+        className={`w-full cursor-pointer text-left rounded-lg border px-3 py-2 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 ${
           selectedId === s.id ? "border-indigo-400 bg-indigo-50 shadow-sm" : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
         }`}
       >
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-900 truncate">
-              <span className="text-slate-400 font-normal">#{s.id}</span> {placeLabel(s.destination, s.location)}
-            </p>
-            <p className={`text-xs font-medium mt-0.5 ${late ? "text-rose-600" : "text-indigo-500"}`}>{dateLine}</p>
-            {s.appointment_date && s.status !== "cancelled" && (
-              <p className="text-xs font-medium text-emerald-700 mt-0.5">Appt {formatPlainDate(s.appointment_date)}</p>
-            )}
-            <p className="text-xs text-slate-400 mt-0.5">{lines.length} SKU{lines.length !== 1 ? "s" : ""} · {units} units</p>
-          </div>
-          <div className="shrink-0 flex flex-col items-end gap-1">
-            <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${shipsToday ? statusStyles.scheduled : statusStyles[s.status] || ""}`}>
-              {shipsToday ? "Today" : statusLabel[s.status] || s.status}
-            </span>
-            {isTentative(s) && (s.status === "scheduled" || s.status === "dispatched") && <TentativeBadge />}
+        <div className="flex items-center justify-between gap-2">
+          <p className="min-w-0 text-sm font-semibold text-slate-900 truncate">
+            <span className="text-slate-400 font-normal">#{s.id}</span> {placeLabel(s.destination, s.location)}
+          </p>
+          <div className="shrink-0 flex items-center gap-1">
+            {isTentative(s) && isLive(s) && <TentativeBadge />}
+            <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${badgeClass}`}>{badge}</span>
           </div>
         </div>
-      </button>
+        <p className="mt-0.5 text-xs">
+          <span className={`font-medium ${late ? "text-rose-600" : isReceived(s) ? "text-emerald-700" : "text-indigo-500"}`}>{dateLine}</span>
+          {s.appointment_date && s.status !== "cancelled" && !isReceived(s) && (
+            <span className="font-medium text-emerald-700"> · Appt {formatPlainDate(s.appointment_date)}</span>
+          )}
+        </p>
+        <div className="mt-1.5 flex items-center justify-between gap-2">
+          {isLive(s) ? <StepPills shipment={s} busy={busy} onMark={markStep} compact /> : <span />}
+          <span className="shrink-0 text-xs text-slate-400" title={`${lines.length} SKU${lines.length !== 1 ? "s" : ""} · ${units} units`}>
+            {lines.length} SKU · {units}u
+          </span>
+        </div>
+      </div>
     )
   }
 
@@ -1110,6 +1294,8 @@ export default function PlannedShipmentsPage() {
               : ""
             setFlash(`✓ Consignment #${row.id} confirmed — ${result.entries_written} item${result.entries_written !== 1 ? "s" : ""} deducted from stock and logged in History.${short}`)
           }}
+          onMark={markStep}
+          marking={markingId === selected.id}
           onCancelled={async () => {
             await refresh()
             setFlash(`✓ Consignment #${selected.id} cancelled — stock returned.`)
@@ -1136,7 +1322,7 @@ export default function PlannedShipmentsPage() {
 
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
         {/* Left: list */}
-        <div className="w-full lg:w-72 shrink-0 space-y-3">
+        <div className="w-full lg:w-80 shrink-0 space-y-2 lg:sticky lg:top-4">
           <button
             onClick={() => { setView("new-consignment"); setSelectedId(null); setFlash("") }}
             className="w-full rounded-xl bg-rose-600 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 transition-colors"
@@ -1144,15 +1330,56 @@ export default function PlannedShipmentsPage() {
             + Log Consignment
           </button>
 
-          {loading && <p className="text-sm text-slate-400 px-1">Loading…</p>}
-          {!loading && shipments.length === 0 && <p className="text-sm text-slate-400 px-1">Nothing here yet.</p>}
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search #, destination, reference…"
+            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+          />
 
-          {groups.map(([title, list]) => list.length > 0 && (
-            <div key={title} className="space-y-1.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 px-1">{title}</p>
-              {list.map(renderCard)}
+          {!q && (
+            <div className="flex rounded-lg bg-slate-100 p-0.5 text-xs font-semibold">
+              {LIST_TABS.map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => setListTab(key)}
+                  className={`flex-1 rounded-md px-2 py-1.5 transition-colors ${
+                    listTab === key ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-700"
+                  }`}
+                >
+                  {label} <span className="font-normal text-slate-400">{tabCounts[key]}</span>
+                </button>
+              ))}
             </div>
-          ))}
+          )}
+
+          <div className="space-y-3 lg:max-h-[calc(100vh-15rem)] lg:overflow-y-auto lg:pr-1">
+            {loading && <p className="text-sm text-slate-400 px-1">Loading…</p>}
+            {!loading && nothingListed && (
+              <p className="text-sm text-slate-400 px-1">
+                {q ? `No consignment matches "${query.trim()}".` : shipments.length === 0 ? "Nothing here yet." : "Nothing in this tab."}
+              </p>
+            )}
+
+            {groups.map(([title, list]) => list.length > 0 && (
+              <div key={title} className="space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 px-1">
+                  {title} <span className="font-normal">· {list.length}</span>
+                </p>
+                {list.map(renderCard)}
+              </div>
+            ))}
+
+            {hiddenReceived > 0 && (
+              <button
+                onClick={() => setReceivedLimit((n) => n + RECEIVED_PAGE)}
+                className="w-full rounded-lg border border-dashed border-slate-300 py-2 text-xs font-semibold text-slate-500 hover:border-slate-400 hover:text-slate-700"
+              >
+                Show {Math.min(RECEIVED_PAGE, hiddenReceived)} older · {hiddenReceived} more
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Right */}

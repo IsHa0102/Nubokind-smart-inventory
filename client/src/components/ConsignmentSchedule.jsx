@@ -39,6 +39,14 @@ const IN_TRANSIT_GRACE_DAYS = 14
 const isUpcoming = (s, today) => s.status === "scheduled" || s.dispatch_date === today
 
 // Dispatched on an earlier day: its date and confirmation are history now.
+// Real stage first (sql/013 manual marks), then the date-based status.
+const stageText = (s, today, tentativeText) =>
+  s.received_at ? "Received"
+    : s.loaded_at ? "Dispatched"
+    : s.confirmation === "tentative" ? tentativeText
+    : s.dispatch_date === today ? "Ships today"
+    : s.status === "scheduled" ? "Scheduled"
+    : "Not marked dispatched"
 const hasLeft = (s, today) => s.status === "dispatched" && s.dispatch_date < today
 
 // In transit: shipped on an earlier day, not landed. Slot still ahead, or
@@ -254,7 +262,7 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
           s.transport || "",
           s.appointment_date ? shortDate(s.appointment_date) : "TBD",
           s.confirmation === "tentative" ? "Tentative" : "Confirmed",
-          s.confirmation === "tentative" ? "Not deducted" : s.dispatch_date === today ? "Ships today" : s.status === "scheduled" ? "Scheduled" : "Dispatched",
+          stageText(s, today, "Not deducted"),
           s.id,
         ]),
       ],
@@ -340,7 +348,7 @@ export default function ConsignmentSchedule({ shipments, selectedId, onSelect, o
                     <td className="px-3 py-2">
                       <p className="font-semibold text-slate-900 whitespace-nowrap">{shortDate(s.dispatch_date)}</p>
                       <p className="text-[11px] text-slate-400">
-                        {weekday(s.dispatch_date)} · {tentative ? "No stock deducted" : s.dispatch_date === today ? "Ships today" : s.status === "scheduled" ? "Scheduled" : "Dispatched"}
+                        {weekday(s.dispatch_date)} · {stageText(s, today, "No stock deducted")}
                       </p>
                     </td>
                     <td className="px-3 py-2">

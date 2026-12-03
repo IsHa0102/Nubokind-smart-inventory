@@ -581,6 +581,20 @@ export const updateConsignmentMeta = async (id, { appointment_date, transport, c
   return { row, result }
 }
 
+// Manual marks (sql/013): step "loaded" = on the truck, "received" = the right
+// warehouse has it. done=false undoes. Moves no stock. Returns the fresh row.
+export const markConsignment = async (id, step, done) => {
+  const { error } = await supabase.rpc("warehouse_mark_consignment", { p_id: id, p_step: step, p_done: done })
+  if (error) throw new Error(error.message)
+  const { data: row, error: rowErr } = await supabase
+    .from("warehouse_planned_shipments")
+    .select("*, warehouse_planned_shipment_lines(*)")
+    .eq("id", id)
+    .single()
+  if (rowErr) throw new Error(rowErr.message)
+  return row
+}
+
 // Mark scheduled consignments whose date has arrived as dispatched (sql/006:
 // stock was already deducted when they were logged; this only flips status).
 // Called once on app load; pages that show stock await the same promise so
