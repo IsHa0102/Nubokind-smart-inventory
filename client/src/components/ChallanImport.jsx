@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react"
 import { fetchChallanContext } from "../api/inventoryApi"
 import { readPdfItems } from "../lib/challan/pdfText"
 import { parseChallanItems, guessDestination, PLATFORM_LABEL } from "../lib/challan/parseChallan"
+import { parseConsignmentCsv } from "../lib/challan/parseCsv"
 import { matchRow, aliasesToLearn } from "../lib/challan/matchSku"
 import { SHIPMENT_PRODUCTS, lineLabel } from "../lib/shipmentConfig"
 import { detectLocation } from "../lib/locations"
@@ -19,7 +20,8 @@ const needsVariant = (r) => !!productOf(r.sku_key)?.variants && !r.variant_key
 const rowReady = (r) => !r.include || (r.sku_key && !needsVariant(r) && Number.isInteger(r.quantity) && r.quantity > 0)
 
 /**
- * Upload a delivery challan PDF (Amazon FBA, Blinkit R.O., website DC), review
+ * Upload a delivery challan PDF (Amazon FBA, Blinkit R.O., website DC) or the
+ * website consignment CSV (Product ID*, Quantity* — lib/challan/parseCsv.js), review
  * how each line maps to a SKU, then fill the consignment form with it. Nothing
  * is saved here — the form's own confirm step still shows the stock impact.
  *
@@ -38,9 +40,12 @@ export default function ChallanImport({ destinations, existing = [], onApply }) 
     if (!file) return
     setBusy(true); setError(""); setDraft(null); setRows([])
     try {
-      if (!/\.pdf$/i.test(file.name)) throw new Error("Please upload the challan as a PDF.")
-      const [items, ctx] = await Promise.all([readPdfItems(file), fetchChallanContext()])
-      const parsed = parseChallanItems(items)
+      const isCsv = /\.csv$/i.test(file.name)
+      if (!isCsv && !/\.pdf$/i.test(file.name)) throw new Error("Please upload the challan as a PDF, or the consignment CSV (Product ID*, Quantity*).")
+      const [parsed, ctx] = await Promise.all([
+        isCsv ? file.text().then((t) => parseConsignmentCsv(t, file.name)) : readPdfItems(file).then(parseChallanItems),
+        fetchChallanContext(),
+      ])
       if (parsed.error) throw new Error(parsed.error)
       setDraft({
         fileName: file.name,
@@ -116,10 +121,10 @@ export default function ChallanImport({ destinations, existing = [], onApply }) 
           disabled={busy}
           className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
         >
-          {busy ? "Reading PDF…" : "📄 Upload challan PDF"}
+          {busy ? "Reading…" : "📄 Upload challan PDF or CSV"}
         </button>
-        <input ref={inputRef} type="file" accept="application/pdf,.pdf" onChange={onFile} className="hidden" />
-        <span className="text-[11px] text-slate-500">Amazon FBA, Blinkit R.O. or website DC — you check every line before it's used.</span>
+        <input ref={inputRef} type="file" accept="application/pdf,.pdf,text/csv,.csv" onChange={onFile} className="hidden" />
+        <span className="text-[11px] text-slate-500">Amazon FBA, Blinkit R.O., website DC, or the Eshopbox consignment CSV — you check every line before it's used.</span>
       </div>
 
       {error && <p className="text-xs text-rose-600">{error}</p>}
