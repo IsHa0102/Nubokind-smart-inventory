@@ -15,6 +15,7 @@ function SheetCells({ r, onReview }) {
       <>
         <td className="px-4 py-3 text-slate-300">—</td>
         <td className="px-4 py-3 text-slate-300">—</td>
+        <td className="px-4 py-3 text-slate-300">—</td>
       </>
     )
   }
@@ -22,16 +23,16 @@ function SheetCells({ r, onReview }) {
   if (r.superseded) {
     diffCell = <span className="text-xs text-slate-400" title="Recounted in the app after the sheet count — the newer recount is used">Recounted since</span>
   } else if (r.diff === 0) {
-    diffCell = <span className="text-xs font-medium text-emerald-600">✓ Match</span>
+    diffCell = <span className="text-xs font-medium text-emerald-600" title="Current stock matches the sheet count">✓ Synced</span>
   } else if (r.sheet_status === "accepted") {
-    diffCell = <span className="text-xs font-medium text-slate-500" title={`Sheet differed by ${r.diff}; stock was set to the sheet`}>✓ Synced</span>
+    diffCell = <span className="text-xs font-medium text-slate-500" title={`Sheet differed by ${r.diff}; stock was set to the sheet`}>✓ Synced (sheet applied)</span>
   } else if (r.sheet_status === "ignored") {
     diffCell = <span className="text-xs text-slate-400" title="Reviewed — system number kept">{r.diff > 0 ? `+${r.diff}` : r.diff} kept</span>
   } else {
     diffCell = (
       <button
         onClick={onReview}
-        title="System stock differs from the sheet count — review"
+        title="Not synced — current stock differs from the sheet count. Click to review"
         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
           r.diff > 0 ? "bg-amber-100 text-amber-800 hover:bg-amber-200" : "bg-rose-100 text-rose-700 hover:bg-rose-200"}`}
       >
@@ -41,6 +42,9 @@ function SheetCells({ r, onReview }) {
   }
   return (
     <>
+      <td className="px-4 py-3 tabular-nums text-slate-700">
+        {r.system_at_count ?? <span className="text-slate-300">—</span>}
+      </td>
       <td className="px-4 py-3 tabular-nums text-slate-700">
         {r.sheet_stock}
         {r.sheet_count_label && <span className="ml-1 text-[10px] text-slate-400">{r.sheet_count_label}</span>}
@@ -81,8 +85,9 @@ function InventoryTable({ items, emptyText, costs, onCostChange, onCostBlur, rec
             <th className="px-4 py-3">Item</th>
             <th className="px-4 py-3">Item ID</th>
             <th className="px-4 py-3" title="Calculated from every entry and consignment logged in the app">System Stock</th>
+            <th className="px-4 py-3" title="System stock as of the sheet's count date — leaves out everything logged after it (dispatches, receipts), so it can be compared with Sheet Stock">Current Stock</th>
             <th className="px-4 py-3" title="Latest count in the warehouse Google Sheet">Sheet Stock</th>
-            <th className="px-4 py-3" title="Sheet count vs system stock on the count date">Diff</th>
+            <th className="px-4 py-3" title="Does Current Stock match the sheet count?">Synced</th>
             <th className="px-4 py-3">Low Stock Threshold</th>
             <th className="px-4 py-3">Status</th>
             <th className="px-4 py-3">Cost (₹)</th>
@@ -92,7 +97,7 @@ function InventoryTable({ items, emptyText, costs, onCostChange, onCostBlur, rec
         <tbody>
           {items.length === 0 ? (
             <tr>
-              <td className="px-4 py-8 text-center text-slate-400" colSpan="9">{emptyText}</td>
+              <td className="px-4 py-8 text-center text-slate-400" colSpan="10">{emptyText}</td>
             </tr>
           ) : (
             items.map((product) => {
@@ -253,12 +258,12 @@ function InventoryPage() {
 
   const downloadCSV = () => {
     const today = new Date().toISOString().split("T")[0]
-    const header = ["Item", "Item Type", "System Stock", "Sheet Stock", "Sheet Count", "Diff", "Low Stock Threshold", "Status", "Cost (INR)", "Total Cost (INR)"]
+    const header = ["Item", "Item Type", "System Stock", "Current Stock", "Sheet Stock", "Sheet Count", "Sheet Diff", "Low Stock Threshold", "Status", "Cost (INR)", "Total Cost (INR)"]
     const csvRows = [...productItems, ...packagingItems].map((p) => {
       const cost  = Number(costs[p.id] ?? 0)
       const total = cost > 0 && (p.stock ?? 0) > 0 ? cost * p.stock : ""
       const r = recon[p.id]
-      return [`"${p.name}"`, `"${p.item_type || ""}"`, p.stock ?? 0, r?.sheet_stock ?? "", `"${r?.sheet_count_label ?? ""}"`, r?.diff ?? "",
+      return [`"${p.name}"`, `"${p.item_type || ""}"`, p.stock ?? 0, r?.system_at_count ?? "", r?.sheet_stock ?? "", `"${r?.sheet_count_label ?? ""}"`, r?.diff ?? "",
         p.low_stock_threshold ?? 0, `"${getStatus(p)}"`, cost || "", total]
     })
     const csv = [header, ...csvRows].map((r) => r.join(",")).join("\n")
