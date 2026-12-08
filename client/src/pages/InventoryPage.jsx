@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   fetchProducts, updateProductCost, runDueDispatches,
-  fetchSheetReconciliation, recordSheetCounts,
+  fetchSheetReconciliation, recordSheetCounts, fetchShelfStock,
 } from "../api/inventoryApi"
 import { SHIPMENT_PRODUCTS, buildLineDeductions, makeStockLookup } from "../lib/shipmentConfig"
 import { buildSyncPlan, fetchSheetRows, sheetCountsFromPlan } from "../lib/sheetSync"
@@ -13,7 +13,6 @@ function SheetCells({ r, onReview }) {
   if (!r) {
     return (
       <>
-        <td className="px-4 py-3 text-slate-300">—</td>
         <td className="px-4 py-3 text-slate-300">—</td>
         <td className="px-4 py-3 text-slate-300">—</td>
       </>
@@ -42,9 +41,6 @@ function SheetCells({ r, onReview }) {
   }
   return (
     <>
-      <td className="px-4 py-3 tabular-nums text-slate-700">
-        {r.system_at_count ?? <span className="text-slate-300">—</span>}
-      </td>
       <td className="px-4 py-3 tabular-nums text-slate-700">
         {r.sheet_stock}
         {r.sheet_count_label && <span className="ml-1 text-[10px] text-slate-400">{r.sheet_count_label}</span>}
@@ -76,7 +72,23 @@ function packagingOrder(name) {
   return 4
 }
 
-function InventoryTable({ items, emptyText, costs, onCostChange, onCostBlur, recon, onReview }) {
+// Current Stock: physically in the warehouse today (sql/014). Shows how much of
+// it is already booked on consignments that leave on a later day.
+function CurrentStockCell({ s }) {
+  if (!s) return <td className="px-4 py-3 text-slate-300">—</td>
+  return (
+    <td className="px-4 py-3 tabular-nums text-slate-700">
+      {s.shelf_stock}
+      {s.held > 0 && (
+        <span className="ml-1 text-[10px] text-slate-400" title={`${s.held} booked on consignments dispatching after today — still on the shelf`}>
+          ({s.held} booked)
+        </span>
+      )}
+    </td>
+  )
+}
+
+function InventoryTable({ items, emptyText, costs, onCostChange, onCostBlur, recon, shelf, onReview }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
       <table className="min-w-full text-left text-sm">
@@ -85,9 +97,9 @@ function InventoryTable({ items, emptyText, costs, onCostChange, onCostBlur, rec
             <th className="px-4 py-3">Item</th>
             <th className="px-4 py-3">Item ID</th>
             <th className="px-4 py-3" title="Calculated from every entry and consignment logged in the app">System Stock</th>
-            <th className="px-4 py-3" title="System stock as of the sheet's count date — leaves out everything logged after it (dispatches, receipts), so it can be compared with Sheet Stock">Current Stock</th>
+            <th className="px-4 py-3" title="Physically in the warehouse today: System Stock plus what consignments dispatching after today still hold. Compare with Sheet Stock after the warehouse updates the sheet">Current Stock</th>
             <th className="px-4 py-3" title="Latest count in the warehouse Google Sheet">Sheet Stock</th>
-            <th className="px-4 py-3" title="Does Current Stock match the sheet count?">Synced</th>
+            <th className="px-4 py-3" title="Does the sheet count match our stock on the sheet's count date?">Synced</th>
             <th className="px-4 py-3">Low Stock Threshold</th>
             <th className="px-4 py-3">Status</th>
             <th className="px-4 py-3">Cost (₹)</th>
@@ -110,6 +122,7 @@ function InventoryTable({ items, emptyText, costs, onCostChange, onCostBlur, rec
                   <td className="px-4 py-3 font-medium text-slate-900">{product.name}</td>
                   <td className="px-4 py-3 font-mono text-xs text-slate-400">{product.item_code ?? <span className="text-slate-200">—</span>}</td>
                   <td className={`px-4 py-3 tabular-nums font-semibold ${stock < 0 ? "text-rose-600" : "text-slate-800"}`}>{stock}</td>
+                  <CurrentStockCell s={shelf[product.id]} />
                   <SheetCells r={recon[product.id]} onReview={onReview} />
                   <td className="px-4 py-3 tabular-nums text-slate-500">{product.low_stock_threshold}</td>
                   <td className="px-4 py-3">
@@ -159,16 +172,19 @@ function InventoryPage() {
 
   const [reviewOpen, setReviewOpen] = useState(false)
   const [recon, setRecon] = useState({})       // product_id → sheet reconciliation row
+  const [shelf, setShelf] = useState({})       // product_id → { stock, held, shelf_stock }
   const [sheetPlan, setSheetPlan] = useState(null)
   const [sheetState, setSheetState] = useState({ status: "idle", error: "" }) // idle | syncing | ok | error
 
   const loadProducts = useCallback(async () => {
-    const [data, rec] = await Promise.all([
+    const [data, rec, sh] = await Promise.all([
       fetchProducts(),
       fetchSheetReconciliation().catch((e) => { console.warn(e.message); return {} }),
+      fetchShelfStock().catch((e) => { console.warn(e.message); return {} }),
     ])
     setProducts(data)
     setRecon(rec)
+    setShelf(sh)
     const c = {}
     data.forEach((p) => { c[p.id] = p.cost ?? "" })
     setCosts(c)
@@ -263,7 +279,7 @@ function InventoryPage() {
       const cost  = Number(costs[p.id] ?? 0)
       const total = cost > 0 && (p.stock ?? 0) > 0 ? cost * p.stock : ""
       const r = recon[p.id]
-      return [`"${p.name}"`, `"${p.item_type || ""}"`, p.stock ?? 0, r?.system_at_count ?? "", r?.sheet_stock ?? "", `"${r?.sheet_count_label ?? ""}"`, r?.diff ?? "",
+      return [`"${p.name}"`, `"${p.item_type || ""}"`, p.stock ?? 0, shelf[p.id]?.shelf_stock ?? "", r?.sheet_stock ?? "", `"${r?.sheet_count_label ?? ""}"`, r?.diff ?? "",
         p.low_stock_threshold ?? 0, `"${getStatus(p)}"`, cost || "", total]
     })
     const csv = [header, ...csvRows].map((r) => r.join(",")).join("\n")
@@ -349,6 +365,7 @@ function InventoryPage() {
           onCostChange={handleCostChange}
           onCostBlur={saveCost}
           recon={recon}
+          shelf={shelf}
           onReview={() => setReviewOpen(true)}
         />
       </div>
@@ -365,6 +382,7 @@ function InventoryPage() {
           onCostChange={handleCostChange}
           onCostBlur={saveCost}
           recon={recon}
+          shelf={shelf}
           onReview={() => setReviewOpen(true)}
         />
       </div>

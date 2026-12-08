@@ -652,6 +652,15 @@ export const fetchSheetReconciliation = async () => {
   return Object.fromEntries((data || []).map((r) => [r.product_id, r]))
 }
 
+// { [product_id]: { stock, held, shelf_stock } } — shelf_stock is what is
+// physically in the warehouse today: stock plus what confirmed consignments
+// dated after today still hold (sql/014).
+export const fetchShelfStock = async () => {
+  const { data, error } = await supabase.rpc("warehouse_shelf_stock")
+  if (error) throw new Error(error.message)
+  return Object.fromEntries((data || []).map((r) => [r.product_id, r]))
+}
+
 // action: "accept" (recount stock to the sheet, carried forward) | "ignore" (keep system)
 export const resolveSheetDiff = async (productId, action) => {
   const { data, error } = await supabase.rpc("warehouse_resolve_sheet_diff", {
