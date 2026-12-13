@@ -246,7 +246,8 @@ BEGIN
   ELSIF p_type = 'adjustment' THEN next_stock := p_quantity;
   END IF;
 
-  IF next_stock < 0 THEN
+  -- Only a removal (or a negative recount) is refused; adding always helps.
+  IF p_type <> 'add' AND next_stock < 0 THEN
     RAISE EXCEPTION 'Insufficient stock. Have: %, Need: %', prod.stock, p_quantity;
   END IF;
 
