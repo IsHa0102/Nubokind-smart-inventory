@@ -349,6 +349,7 @@ function InventoryPage() {
         onClose={() => setReviewOpen(false)}
         products={products}
         recon={recon}
+        shelf={shelf}
         plan={sheetPlan}
         onResolved={loadProducts}
       />

@@ -13,10 +13,11 @@ const fmtDiff = (n) => (n > 0 ? `+${n}` : String(n))
  * the sheet (stock is recounted to sheet + moves since, logged in History) or
  * keeps the system number.
  *
- * Props: isOpen, onClose, products, recon ({ [id]: row }), plan (sheet parse, for
+ * Props: isOpen, onClose, products, recon ({ [id]: row }), shelf ({ [id]: { shelf_stock } },
+ *        today's stock on the shelf), plan (sheet parse, for
  *        skipped cells), onResolved() — reload after any change.
  */
-export default function SheetReconcileModal({ isOpen, onClose, products, recon, plan, onResolved }) {
+export default function SheetReconcileModal({ isOpen, onClose, products, recon, shelf = {}, plan, onResolved }) {
   const [busyId, setBusyId] = useState(null)
   const [errors, setErrors] = useState({})
   const [confirmAll, setConfirmAll] = useState(false)
@@ -59,6 +60,9 @@ export default function SheetReconcileModal({ isOpen, onClose, products, recon, 
 
   const busy = busyId !== null
   const countLabel = open[0]?.r.sheet_count_label || rows[0]?.r.sheet_count_label
+  // Today's stock on the shelf (same as the Current Stock column); falls back to
+  // system stock if shelf stock hasn't loaded.
+  const today = (p, r) => shelf[p.id]?.shelf_stock ?? r.stock
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/40 backdrop-blur-sm" onClick={busy ? undefined : onClose}>
@@ -68,7 +72,7 @@ export default function SheetReconcileModal({ isOpen, onClose, products, recon, 
             <h3 className="text-base font-bold text-slate-900">System stock vs warehouse sheet</h3>
             <p className="mt-0.5 text-xs text-slate-500">
               {countLabel ? <>Sheet count: <span className="font-semibold text-slate-700">{countLabel}</span> · </> : null}
-              Compared at the end of the count day, so moves logged after it are carried forward.{" "}
+              Sheet and system are compared on the same day; the diff is then applied to today's stock.{" "}
               <a href={SHEET_URL} target="_blank" rel="noreferrer" className="text-indigo-600 hover:underline">Open sheet</a>
             </p>
           </div>
@@ -90,12 +94,13 @@ export default function SheetReconcileModal({ isOpen, onClose, products, recon, 
                 <thead className="bg-slate-50">
                   <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                     <th className="px-3 py-2">Item</th>
-                    <th className="px-3 py-2 text-right" title="System stock at the end of the count day">System then</th>
-                    <th className="px-3 py-2 text-right">Sheet count</th>
-                    <th className="px-3 py-2 text-right">Diff</th>
-                    <th className="px-3 py-2 text-right" title="Net stock logged after the count day">Moved since</th>
-                    <th className="px-3 py-2 text-right">System now</th>
-                    <th className="px-3 py-2 text-right">If accepted</th>
+                    <th className="px-3 py-2 text-right" title="What the system had on the shelf at the end of the sheet's count day">
+                      System on {countLabel || "count day"}
+                    </th>
+                    <th className="px-3 py-2 text-right" title="What the warehouse counted that day">Sheet count</th>
+                    <th className="px-3 py-2 text-right" title="Sheet count minus system, same day">Diff</th>
+                    <th className="border-l border-slate-200 px-3 py-2 text-right" title="Stock on the shelf today, after everything logged since the count">Current stock</th>
+                    <th className="px-3 py-2 text-right" title="Current stock after the diff is applied">If accepted</th>
                     <th className="px-3 py-2"></th>
                   </tr>
                 </thead>
@@ -113,10 +118,16 @@ export default function SheetReconcileModal({ isOpen, onClose, products, recon, 
                         <td className={`px-3 py-2 text-right tabular-nums font-semibold ${r.diff > 0 ? "text-emerald-600" : "text-rose-600"}`}>
                           {fmtDiff(r.diff)}
                         </td>
-                        <td className="px-3 py-2 text-right tabular-nums text-slate-500">{r.moved_since ? fmtDiff(r.moved_since) : "—"}</td>
-                        <td className="px-3 py-2 text-right tabular-nums text-slate-600">{r.stock}</td>
+                        <td className="border-l border-slate-100 px-3 py-2 text-right tabular-nums text-slate-600">
+                          {today(product, r)}
+                          {r.moved_since ? (
+                            <span className="block text-[10px] text-slate-400" title="Net stock logged after the count day">
+                              {fmtDiff(r.moved_since)} since count
+                            </span>
+                          ) : null}
+                        </td>
                         <td className="px-3 py-2 text-right tabular-nums font-semibold text-indigo-700">
-                          {resolved ? "—" : r.stock + r.diff}
+                          {resolved ? "—" : today(product, r) + r.diff}
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
                           {resolved ? (
