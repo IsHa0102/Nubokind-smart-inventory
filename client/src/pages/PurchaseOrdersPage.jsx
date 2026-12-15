@@ -6,6 +6,8 @@ import {
   updatePurchaseOrder,
   updatePurchaseOrderStatus,
   receivePurchaseOrder,
+  updatePurchaseOrderReceipt,
+  deletePurchaseOrderReceipt,
   deletePurchaseOrder,
   fetchProducts,
   fetchManufacturers,
@@ -426,6 +428,101 @@ function ReceiveModal({ order, onClose, onConfirm }) {
   )
 }
 
+// Correct one recorded delivery. The stock moves by the difference only.
+function EditReceiptModal({ order, receipt, onClose, onSave, onDelete }) {
+  const [qty, setQty] = useState(String(receipt.quantity))
+  const [receivedOn, setReceivedOn] = useState(receipt.received_on)
+  const [notes, setNotes] = useState(receipt.notes ?? "")
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState("")
+
+  const q = Number(qty || 0)
+  const delta = q - receipt.quantity
+  const newTotal = order.quantity_received + delta
+
+  const run = async (fn) => {
+    setSaving(true)
+    setError("")
+    try {
+      await fn()
+      onClose()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleSave = () => {
+    if (!Number.isInteger(q) || q <= 0) return setError("Enter a whole number above zero — or delete the delivery.")
+    if (!receivedOn) return setError("Pick the day it arrived.")
+    run(() => onSave(order, receipt, { quantity: q, receivedOn, notes }))
+  }
+
+  const handleDelete = () => {
+    if (!window.confirm(`Delete this delivery of ${n(receipt.quantity)} units? They will be taken off warehouse stock.`)) return
+    run(() => onDelete(order, receipt))
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white shadow-xl">
+        <div className="border-b border-slate-200 px-6 py-4">
+          <h2 className="text-lg font-bold text-slate-900">Edit Delivery</h2>
+          <p className="text-sm text-slate-500">
+            {order.product_name} · recorded {fmtDate(receipt.received_on)} · {n(receipt.quantity)} units
+          </p>
+        </div>
+
+        <div className="grid gap-4 p-6">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">Units arrived *</label>
+              <input type="number" min="1" step="1" value={qty}
+                onChange={(e) => setQty(e.target.value)} className={inputCls} autoFocus />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">Arrived on *</label>
+              <input type="date" value={receivedOn} max={todayStr()}
+                onChange={(e) => setReceivedOn(e.target.value)} className={inputCls} />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-600">Notes</label>
+            <input value={notes} onChange={(e) => setNotes(e.target.value)}
+              placeholder="Invoice / challan no., remarks…" className={inputCls} />
+          </div>
+
+          {delta !== 0 && q > 0 && (
+            <p className={`rounded-lg px-3 py-2 text-xs ${delta > 0 ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+              {delta > 0 ? "Adds" : "Takes"} <strong>{n(Math.abs(delta))}</strong> units {delta > 0 ? "to" : "off"} warehouse stock.
+              {" "}Received becomes {n(newTotal)} of {n(order.quantity_ordered)}.
+            </p>
+          )}
+
+          {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
+        </div>
+
+        <div className="flex gap-2 border-t border-slate-200 p-4">
+          <button onClick={handleDelete} disabled={saving}
+            className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-50">
+            Delete
+          </button>
+          <button onClick={onClose}
+            className="flex-1 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+            Cancel
+          </button>
+          <button onClick={handleSave} disabled={saving}
+            className="flex-1 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50">
+            {saving ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 const fmtDate = (d) => d ? new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—"
 
 const daysUntil = (dateStr) => {
@@ -471,6 +568,7 @@ export default function PurchaseOrdersPage() {
   const [showLogModal, setShowLogModal] = useState(false)
   const [receivingOrder, setReceivingOrder] = useState(null)
   const [editingOrder, setEditingOrder] = useState(null)
+  const [editingReceipt, setEditingReceipt] = useState(null) // { order, receipt }
   const [statusFilter, setStatusFilter] = useState("active")
   const [expanded, setExpanded] = useState(() => new Set())
   const { toasts, addToast, removeToast } = useToasts()
@@ -535,6 +633,30 @@ export default function PurchaseOrdersPage() {
         ? `${n(receipt.quantity)} units of ${order.product_name} added to stock` +
           (res?.remaining > 0 && res?.status !== "received" ? ` · ${n(res.remaining)} still to come` : "")
         : `Order closed with ${n(order.quantity_received)} of ${n(order.quantity_ordered)} received`,
+      "success",
+    )
+    load()
+  }
+
+  const handleReceiptSave = async (order, receipt, fields) => {
+    const res = await updatePurchaseOrderReceipt(receipt.id, fields)
+    const delta = fields.quantity - receipt.quantity
+    addToast(
+      delta === 0
+        ? "Delivery updated"
+        : `Delivery updated · ${n(Math.abs(delta))} units ${delta > 0 ? "added to" : "taken off"} stock` +
+          (res?.status === "received" && order.status !== "received" ? " · order closed" : "") +
+          (res?.status !== "received" && order.status === "received" ? " · order reopened" : ""),
+      "success",
+    )
+    load()
+  }
+
+  const handleReceiptDelete = async (order, receipt) => {
+    const res = await deletePurchaseOrderReceipt(receipt.id)
+    addToast(
+      `Delivery deleted · ${n(receipt.quantity)} units taken off stock` +
+        (res?.status !== "received" && order.status === "received" ? " · order reopened" : ""),
       "success",
     )
     load()
@@ -695,7 +817,7 @@ export default function PurchaseOrdersPage() {
                                 Receive
                               </button>
                             )}
-                            {isOpen && order.quantity_received === 0 && (
+                            {order.receipts.length === 0 && order.quantity_received === 0 && (
                               <button
                                 onClick={() => handleDelete(order.id)}
                                 className="rounded-md p-1 text-slate-400 hover:bg-red-50 hover:text-red-500"
@@ -715,11 +837,20 @@ export default function PurchaseOrdersPage() {
                           <td colSpan={8} className="px-4 py-2">
                             <ul className="ml-auto max-w-md divide-y divide-slate-200 text-xs">
                               {order.receipts.map((r, i) => (
-                                <li key={r.id} className="flex justify-between gap-3 py-1">
+                                <li key={r.id} className="flex items-center justify-between gap-3 py-1">
                                   <span className="text-slate-500">
                                     Delivery {i + 1} · {fmtDate(r.received_on)}{r.notes ? ` · ${r.notes}` : ""}
                                   </span>
-                                  <span className="font-medium tabular-nums text-slate-900">{n(r.quantity)}</span>
+                                  <span className="flex items-center gap-2">
+                                    <span className="font-medium tabular-nums text-slate-900">{n(r.quantity)}</span>
+                                    <button
+                                      onClick={() => setEditingReceipt({ order, receipt: r })}
+                                      className="rounded px-1.5 py-0.5 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50"
+                                      title="Edit or delete this delivery"
+                                    >
+                                      Edit
+                                    </button>
+                                  </span>
                                 </li>
                               ))}
                             </ul>
@@ -759,6 +890,16 @@ export default function PurchaseOrdersPage() {
           order={receivingOrder}
           onClose={() => setReceivingOrder(null)}
           onConfirm={handleReceive}
+        />
+      )}
+
+      {editingReceipt && (
+        <EditReceiptModal
+          order={editingReceipt.order}
+          receipt={editingReceipt.receipt}
+          onClose={() => setEditingReceipt(null)}
+          onSave={handleReceiptSave}
+          onDelete={handleReceiptDelete}
         />
       )}
     </div>

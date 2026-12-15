@@ -372,6 +372,30 @@ export const receivePurchaseOrder = async (id, { quantity, receivedOn = null, no
   return data
 }
 
+// Fix a delivery typed wrong (sql/005). The receipt, its stock entry, the
+// product's stock and the PO's received total all move together in one
+// transaction; the order closes or reopens if the new total crosses the
+// ordered quantity.
+export const updatePurchaseOrderReceipt = async (receiptId, { quantity, receivedOn, notes = null }) => {
+  const { data, error } = await supabase.rpc("update_purchase_order_receipt", {
+    p_receipt_id: Number(receiptId),
+    p_quantity: Number(quantity),
+    p_received_on: receivedOn,
+    p_notes: notes || null,
+  })
+  if (error) throw new Error(error.message)
+  return data
+}
+
+// Remove a delivery recorded by mistake: its units come back off stock.
+export const deletePurchaseOrderReceipt = async (receiptId) => {
+  const { data, error } = await supabase.rpc("delete_purchase_order_receipt", {
+    p_receipt_id: Number(receiptId),
+  })
+  if (error) throw new Error(error.message)
+  return data
+}
+
 // Ordered <-> In Transit only. Receiving always goes through
 // receivePurchaseOrder(), the one path that adds stock.
 export const updatePurchaseOrderStatus = async (id, status) => {
