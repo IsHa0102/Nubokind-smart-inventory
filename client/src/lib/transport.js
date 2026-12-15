@@ -6,6 +6,8 @@ export const TRANSPORT_OPTIONS = ["Dinesh", "Amazon pickup", "Safe Express"]
 //   Amazon …            → Amazon pickup
 //   eShop … Gurgaon     → Dinesh (our warehouse person delivers)
 //   eShop … Mumbai      → Safe Express
+//   eShop … Hyderabad   → Safe Express
+//   eShop … Bangalore   → Safe Express
 //   Blinkit … Faridabad → Dinesh
 //   any other Blinkit   → Safe Express
 // Anything else gets no default and is picked by hand. Matching on words, not
@@ -17,7 +19,7 @@ export function defaultTransport(destination, location = "") {
   if (d.includes("amazon")) return "Amazon pickup"
   const eshop = /e-?shop/.test(d)
   if (eshop && /gurgaon|gurugram/.test(d)) return "Dinesh"
-  if (eshop && d.includes("mumbai")) return "Safe Express"
+  if (eshop && /mumbai|hyderabad|bangalore|bengaluru/.test(d)) return "Safe Express"
   if (d.includes("blinkit")) return d.includes("faridabad") ? "Dinesh" : "Safe Express"
   return ""
 }

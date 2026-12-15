@@ -219,8 +219,16 @@ export function guessDestination(platform, text, destinations = []) {
   if (platform === "amazon") return find(/amazon/i)
   if (platform === "blinkit") return find(/blinkit/i)
   if (platform === "eshopbox") {
-    const mumbai = /mumbai|maharashtra|bhiwandi/i.test(text)
-    return mumbai ? find(/eshop.*mumbai/i) || find(/eshop/i) : find(/eshop/i, /mumbai/i) || find(/eshop/i)
+    // Eshopbox FCs: Gurgaon (the plain "Eshop Warehouse"), Mumbai, Hyderabad,
+    // Bangalore. The city comes from the ship-to address (or the CSV filename).
+    const OTHER_FCS = [
+      [/mumbai|maharashtra|bhiwandi|thane/i, /eshop.*mumbai/i],
+      [/hyderabad|telangana/i, /eshop.*hyderabad/i],
+      [/bangalore|bengaluru|karnataka|nelamangala/i, /eshop.*(bangalore|bengaluru)/i],
+    ]
+    const hit = OTHER_FCS.find(([cityRe]) => cityRe.test(text))
+    if (hit) return find(hit[1]) || find(/eshop/i)
+    return find(/eshop/i, /mumbai|hyderabad|bangalore|bengaluru/i) || find(/eshop/i)
   }
   return null
 }
