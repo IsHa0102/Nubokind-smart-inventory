@@ -14,6 +14,7 @@
 // copes with multi-line descriptions and tables that continue on a new page.
 
 const LINE_TOLERANCE = 3   // points; items this close vertically share a line
+const HEADER_RIGHT_TOLERANCE = 6 // points; header cells right of Qty, see findColumns()
 
 // ── Text layout helpers ─────────────────────────────────────────────────────
 // Reading order: page, then top to bottom, then left to right.
@@ -62,8 +63,15 @@ function findColumns(items) {
   if (!qty) return null
 
   // Header cells = tokens on the Qty token's line, merged when they touch.
+  // Header cells RIGHT of Qty may sit a few points lower: Word centres each
+  // cell vertically, and a challan exported from Word put "Cost/unit (Rs.)"
+  // 3pt below "Quantity*" (DC036, 22 Dec 2026). Missed, the Qty column ran to
+  // the page edge and read every price as a quantity. Only text cells count, so
+  // a first row of numbers can never be taken for a header.
   const top = items
-    .filter((i) => i.page === qty.page && Math.abs(i.y - qty.y) <= LINE_TOLERANCE && i.str.trim())
+    .filter((i) => i.page === qty.page && i.str.trim() && (
+      Math.abs(i.y - qty.y) <= LINE_TOLERANCE ||
+      (i.x > qty.x + (qty.w || 0) && Math.abs(i.y - qty.y) <= HEADER_RIGHT_TOLERANCE && !isQtyNumber(i.str))))
     .sort((a, b) => a.x - b.x)
   const cells = []
   for (const it of top) {
