@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from "react"
 import { fetchChallanContext } from "../api/inventoryApi"
 import { readPdfItems } from "../lib/challan/pdfText"
-import { parseChallanItems, guessDestination, PLATFORM_LABEL } from "../lib/challan/parseChallan"
+import { readDocxStructure } from "../lib/challan/docxText"
+import { parseChallanItems, parseChallanDocx, guessDestination, PLATFORM_LABEL } from "../lib/challan/parseChallan"
 import { parseConsignmentCsv } from "../lib/challan/parseCsv"
 import { matchRow, aliasesToLearn } from "../lib/challan/matchSku"
 import { SHIPMENT_PRODUCTS, lineLabel } from "../lib/shipmentConfig"
@@ -20,7 +21,7 @@ const needsVariant = (r) => !!productOf(r.sku_key)?.variants && !r.variant_key
 const rowReady = (r) => !r.include || (r.sku_key && !needsVariant(r) && Number.isInteger(r.quantity) && r.quantity > 0)
 
 /**
- * Upload a delivery challan PDF (Amazon FBA, Blinkit R.O., website DC) or the
+ * Upload a delivery challan PDF or Word file (Amazon FBA, Blinkit R.O., website DC) or the
  * website consignment CSV (Product ID*, Quantity* — lib/challan/parseCsv.js), review
  * how each line maps to a SKU, then fill the consignment form with it. Nothing
  * is saved here — the form's own confirm step still shows the stock impact.
@@ -41,9 +42,13 @@ export default function ChallanImport({ destinations, existing = [], onApply }) 
     setBusy(true); setError(""); setDraft(null); setRows([])
     try {
       const isCsv = /\.csv$/i.test(file.name)
-      if (!isCsv && !/\.pdf$/i.test(file.name)) throw new Error("Please upload the challan as a PDF, or the consignment CSV (Product ID*, Quantity*).")
+      const isDocx = /\.docx$/i.test(file.name)
+      if (/\.doc$/i.test(file.name)) throw new Error("Old Word (.doc) files can't be read. Save it as .docx or PDF and upload that.")
+      if (!isCsv && !isDocx && !/\.pdf$/i.test(file.name)) throw new Error("Please upload the challan as a PDF or Word (.docx) file, or the consignment CSV (Product ID*, Quantity*).")
       const [parsed, ctx] = await Promise.all([
-        isCsv ? file.text().then((t) => parseConsignmentCsv(t, file.name)) : readPdfItems(file).then(parseChallanItems),
+        isCsv ? file.text().then((t) => parseConsignmentCsv(t, file.name))
+          : isDocx ? readDocxStructure(file).then(parseChallanDocx)
+          : readPdfItems(file).then(parseChallanItems),
         fetchChallanContext(),
       ])
       if (parsed.error) throw new Error(parsed.error)
@@ -121,10 +126,10 @@ export default function ChallanImport({ destinations, existing = [], onApply }) 
           disabled={busy}
           className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
         >
-          {busy ? "Reading…" : "📄 Upload challan PDF or CSV"}
+          {busy ? "Reading…" : "📄 Upload challan PDF, Word or CSV"}
         </button>
-        <input ref={inputRef} type="file" accept="application/pdf,.pdf,text/csv,.csv" onChange={onFile} className="hidden" />
-        <span className="text-[11px] text-slate-500">Amazon FBA, Blinkit R.O., website DC, or the Eshopbox consignment CSV — you check every line before it's used.</span>
+        <input ref={inputRef} type="file" accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,text/csv,.csv" onChange={onFile} className="hidden" />
+        <span className="text-[11px] text-slate-500">Amazon FBA, Blinkit R.O., website DC (PDF or Word), or the Eshopbox consignment CSV — you check every line before it's used.</span>
       </div>
 
       {error && <p className="text-xs text-rose-600">{error}</p>}

@@ -233,6 +233,51 @@ export function guessDestination(platform, text, destinations = []) {
   return null
 }
 
+// Word challan → the same draft as parseChallanItems(). Input is docxStructure()
+// from docxText.js: paragraphs outside tables + each table as rows of cell text.
+// A Word table has real cells, so no x-position guessing is needed: the item
+// table is the one whose header row has a Qty / Quantity cell, and it ends at
+// the first row starting "Total".
+export function parseChallanDocx({ paragraphs = [], tables = [] }) {
+  const cellText = tables.flat().map((row) => row.join(" ")).join("\n")
+  const text = [...paragraphs, cellText].join("\n")
+  const platform = detectPlatform(text)
+  const fields = headerFields(platform, text)
+
+  let rows = []
+  for (const table of tables) {
+    const h = table.findIndex((row) => row.some((c) => QTY_HEADER.test(c.trim())))
+    if (h < 0) continue
+    const header = table[h].map((c) => c.toLowerCase())
+    const qtyCol = header.findIndex((c) => QTY_HEADER.test(c.trim()))
+    let descCol = header.findIndex((c) => /description/.test(c))
+    if (descCol < 0) descCol = header.findIndex((c) => /product|item name|particulars/.test(c))
+    if (descCol < 0) continue
+    for (const row of table.slice(h + 1)) {
+      if (/^total\b/i.test((row[0] || "").trim())) break
+      const qty = (row[qtyCol] || "").trim()
+      const description = (row[descCol] || "").trim()
+      if (description && isQtyNumber(qty) && toQty(qty) > 0) rows.push({ description, quantity: toQty(qty), itemCode: "" })
+    }
+    if (rows.length) break
+  }
+
+  const printed = Number(/Total Quantity\s*:?\s*([\d,]+)/i.exec(text)?.[1]?.replace(/,/g, "")) || null
+  const read = rows.reduce((s, r) => s + r.quantity, 0)
+  if (printed !== null && printed !== read && rows.length) {
+    fields.hints.unshift(`⚠ The challan's total is ${printed} units but ${read} were read. Check for a missing or extra line.`)
+  }
+  return {
+    platform,
+    text,
+    ...fields,
+    printedTotal: printed,
+    rows,
+    error: !rows.length ? "Couldn't find the item table (no Qty / Product column) in this Word file."
+      : platform ? null : "Couldn't tell which platform this challan is from.",
+  }
+}
+
 // items → { platform, reference, challanDate, boxes, hints, rows, error }
 export function parseChallanItems(items) {
   const text = groupLines(items).map((l) => l.text).join("\n")

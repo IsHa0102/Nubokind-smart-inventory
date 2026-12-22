@@ -1221,7 +1221,7 @@ export default function PlannedShipmentsPage() {
     if (!selected) {
       return (
         <div className="flex h-48 items-center justify-center text-sm text-slate-400 text-center px-6">
-          Select a consignment, or log a new one. Upload a delivery challan PDF or the Excel template to fill the form in one go.
+          Select a consignment, or log a new one. Upload a delivery challan (PDF or Word) or the Excel template to fill the form in one go.
         </div>
       )
     }
