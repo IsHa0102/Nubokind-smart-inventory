@@ -78,13 +78,13 @@ export function parseCsv(text) {
   return rows
 }
 
-// A cell is usable only if it is a plain whole number ("1,250" allowed).
+// A cell is usable only if it is a plain whole number ("1,250" and "-45" allowed).
 // Anything else ("NOT COUNT", "8000+", "13 rolls", "550 damage box") is
 // returned as invalid so a person can fix it in the sheet; we never guess.
 export function parseCount(raw) {
   const s = String(raw ?? "").trim()
   if (s === "") return { kind: "blank" }
-  if (/^\d{1,3}(,\d{3})+$|^\d+$/.test(s)) return { kind: "ok", value: Number(s.replace(/,/g, "")) }
+  if (/^-?(\d{1,3}(,\d{3})+|\d+)$/.test(s)) return { kind: "ok", value: Number(s.replace(/,/g, "")) }
   return { kind: "invalid", raw: s }
 }
 

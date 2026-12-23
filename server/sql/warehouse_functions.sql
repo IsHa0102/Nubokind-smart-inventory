@@ -130,29 +130,20 @@ BEGIN
   needs_blue_box := product_key IN ('cloth', 'newborn');
   needs_ribbon   := product_key = 'newborn';
 
-  -- ── Pre-validate auto-deducted items before touching anything ────────────
+  -- ── Check auto-deducted items exist (stock may go below zero) ────────────
   IF corrugation_needed > 0 THEN
     SELECT id, stock INTO prod FROM warehouse_products WHERE LOWER(name) = 'corrugation box';
     IF NOT FOUND THEN RAISE EXCEPTION '"Corrugation Box" not found in inventory.'; END IF;
-    IF prod.stock < corrugation_needed THEN
-      RAISE EXCEPTION 'Insufficient Corrugation Box. Have: %, Need: %', prod.stock, corrugation_needed;
-    END IF;
   END IF;
 
   IF needs_blue_box THEN
     SELECT id, stock INTO prod FROM warehouse_products WHERE LOWER(name) = 'blue box';
     IF NOT FOUND THEN RAISE EXCEPTION '"Blue Box" not found in inventory.'; END IF;
-    IF prod.stock < ref_qty THEN
-      RAISE EXCEPTION 'Insufficient Blue Box. Have: %, Need: %', prod.stock, ref_qty;
-    END IF;
   END IF;
 
   IF needs_ribbon THEN
     SELECT id, stock INTO prod FROM warehouse_products WHERE LOWER(name) = 'ribbon';
     IF NOT FOUND THEN RAISE EXCEPTION '"Ribbon" not found in inventory.'; END IF;
-    IF prod.stock < ref_qty THEN
-      RAISE EXCEPTION 'Insufficient Ribbon. Have: %, Need: %', prod.stock, ref_qty;
-    END IF;
   END IF;
 
   -- ── Deduct main items ────────────────────────────────────────────────────
@@ -166,11 +157,6 @@ BEGIN
     FOR UPDATE;
 
     IF NOT FOUND THEN RAISE EXCEPTION 'Item not found: %', item->>'name'; END IF;
-
-    IF prod.stock < (item->>'quantity')::int THEN
-      RAISE EXCEPTION 'Insufficient stock for %. Have: %, Need: %',
-        item->>'name', prod.stock, (item->>'quantity')::int;
-    END IF;
 
     UPDATE warehouse_products SET stock = stock - (item->>'quantity')::int WHERE id = prod.id;
 
@@ -246,11 +232,6 @@ BEGIN
   ELSIF p_type = 'adjustment' THEN next_stock := p_quantity;
   END IF;
 
-  -- Only a removal (or a negative recount) is refused; adding always helps.
-  IF p_type <> 'add' AND next_stock < 0 THEN
-    RAISE EXCEPTION 'Insufficient stock. Have: %, Need: %', prod.stock, p_quantity;
-  END IF;
-
   UPDATE warehouse_products SET stock = next_stock WHERE id = prod.id;
 
   INSERT INTO warehouse_entries(product_id, type, quantity, source, destination, remarks, images, created_at)
@@ -272,7 +253,7 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Entry not found.'; END IF;
 
   IF entry.type = 'add' THEN
-    UPDATE warehouse_products SET stock = GREATEST(0, stock - entry.quantity) WHERE id = entry.product_id;
+    UPDATE warehouse_products SET stock = stock - entry.quantity WHERE id = entry.product_id;
   ELSIF entry.type = 'remove' THEN
     UPDATE warehouse_products SET stock = stock + entry.quantity WHERE id = entry.product_id;
   -- adjustment: cannot reliably reverse, leave stock unchanged
@@ -300,7 +281,7 @@ BEGIN
   -- Summary cards
   SELECT
     COALESCE(SUM(stock), 0)                                                    AS total_stock,
-    COUNT(*) FILTER (WHERE stock = 0)                                          AS out_of_stock,
+    COUNT(*) FILTER (WHERE stock <= 0)                                         AS out_of_stock,
     COUNT(*) FILTER (WHERE stock > 0 AND stock <= low_stock_threshold)         AS low_stock
   INTO summary
   FROM warehouse_products
@@ -333,7 +314,7 @@ BEGIN
       'total_removed',   t.total_removed,
       'avg_daily_usage', ROUND(t.total_removed::numeric / days_count, 2),
       'days_remaining',  CASE WHEN t.total_removed > 0
-                           THEN FLOOR(t.current_stock::numeric * days_count / t.total_removed)::int
+                           THEN GREATEST(0, FLOOR(t.current_stock::numeric * days_count / t.total_removed)::int)
                            ELSE NULL END
     )
     ORDER BY t.total_removed DESC NULLS LAST

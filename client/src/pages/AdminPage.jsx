@@ -217,7 +217,6 @@ function MasterSheet({ addToast }) {
                 <td className="px-4 py-2.5">
                   <input
                     type="number"
-                    min="0"
                     value={row.stock}
                     onChange={(e) => updateRow(row.code, "stock", e.target.value)}
                     onBlur={() => saveRow(row)}

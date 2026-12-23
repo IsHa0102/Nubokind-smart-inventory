@@ -995,7 +995,8 @@ function StockEntryPage() {
   const validate = () => {
     if (!selectedCatalogueKey) return "Please select a product."
     if (!form.product_id || !form.quantity) return "Please fill all required fields."
-    if (Number(form.quantity) <= 0) return "Quantity must be greater than 0."
+    // A recount sets the stock number itself, which may be zero or minus.
+    if (form.type !== "adjustment" && Number(form.quantity) <= 0) return "Quantity must be greater than 0."
     if (form.type === "add" && !form.source) return "Please select where stock came from."
     return ""
   }
@@ -1157,7 +1158,7 @@ function StockEntryPage() {
                       <input
                         name="quantity"
                         type="number"
-                        min="1"
+                        min={form.type === "adjustment" ? undefined : "1"}
                         value={form.quantity}
                         onChange={onChange}
                         className="rounded-lg border border-slate-300 px-3 py-2"

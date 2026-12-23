@@ -193,7 +193,7 @@ const deleteInventoryEntry = async (req, res, next) => {
         if (entry.type !== "adjustment") {
           await client.query(
             "UPDATE products SET stock = $1 WHERE id = $2",
-            [Math.max(0, reversedStock), entry.product_id]
+            [reversedStock, entry.product_id]
           )
         }
       }
@@ -255,21 +255,14 @@ const bulkRemoveInventory = async (req, res, next) => {
     try {
       await client.query("BEGIN")
 
-      // Validate all items have sufficient stock before touching anything
-      for (const { name, quantity } of deductions) {
-        const qty = Number(quantity)
+      // Check all items exist before touching anything (stock may go below zero)
+      for (const { name } of deductions) {
         const pr = await client.query(
           "SELECT id, stock FROM products WHERE LOWER(name) = LOWER($1)", [name]
         )
         if (!pr.rows.length) {
           await client.query("ROLLBACK")
           return res.status(404).json({ message: `Item not found: ${name}` })
-        }
-        if (Number(pr.rows[0].stock) < qty) {
-          await client.query("ROLLBACK")
-          return res.status(400).json({
-            message: `Insufficient stock for "${name}". Have: ${pr.rows[0].stock}, Need: ${qty}`,
-          })
         }
       }
 

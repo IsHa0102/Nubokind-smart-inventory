@@ -6,7 +6,7 @@ import EditModal from "./EditModal"
 const PRODUCT_FIELDS = [
   { key: "name", label: "Item Name", type: "text", required: true },
   { key: "item_type", label: "Item Type", type: "select", options: ["Product", "Packaging"], required: true },
-  { key: "stock", label: "Stock", type: "number", min: "0", required: true },
+  { key: "stock", label: "Stock", type: "number", required: true },
   { key: "low_stock_threshold", label: "Low Stock Threshold", type: "number", min: "0", required: true },
 ]
 
@@ -87,7 +87,7 @@ function ProductList({ products, onRefresh, addToast, search }) {
   }
 
   const stockBadge = (p) => {
-    if (p.stock === 0)
+    if (p.stock <= 0)
       return <span className="inline-flex items-center rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">Out of stock</span>
     if (p.stock <= p.low_stock_threshold)
       return <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">Low stock</span>
@@ -118,7 +118,6 @@ function ProductList({ products, onRefresh, addToast, search }) {
           <input
             required
             type="number"
-            min="0"
             placeholder="Stock"
             value={addForm.stock}
             onChange={(e) => setAddForm((p) => ({ ...p, stock: e.target.value }))}
