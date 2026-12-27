@@ -695,6 +695,18 @@ export const resolveSheetDiff = async (productId, action) => {
   return data
 }
 
+// One item's history in the order things happened, with a running balance
+// (sql/017). rows: [{ kind: "entry" | "count", day, change, balance, recorded_at, … }]
+export const fetchItemLedger = async (productId) => {
+  const { data, error } = await supabase.rpc("warehouse_item_ledger", { p_product_id: Number(productId) })
+  if (error) {
+    if (error.code === "PGRST202") throw new Error("Run server/sql/migrations/017_count_anchored_stock.sql in Supabase first.")
+    throw new Error(error.message)
+  }
+  if (!data) throw new Error("Item not found.")
+  return data
+}
+
 // ── Delivery challan lookups ───────────────────────────────────────────────
 // Blinkit item id → master product id, and SKU matches people confirmed before.
 export const fetchChallanContext = async () => {

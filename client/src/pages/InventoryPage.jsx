@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { Link } from "react-router-dom"
 import {
   fetchProducts, updateProductCost, runDueDispatches,
   fetchSheetReconciliation, recordSheetCounts, fetchShelfStock,
@@ -119,7 +120,11 @@ function InventoryTable({ items, emptyText, costs, onCostChange, onCostBlur, rec
               const total  = cost > 0 && stock > 0 ? cost * stock : null
               return (
                 <tr key={product.id} className="border-t border-slate-100 hover:bg-slate-50">
-                  <td className="px-4 py-3 font-medium text-slate-900">{product.name}</td>
+                  <td className="px-4 py-3 font-medium text-slate-900">
+                    <Link to={`/inventory-history?item=${product.id}`} className="hover:text-indigo-700 hover:underline" title="See this item's history by date">
+                      {product.name}
+                    </Link>
+                  </td>
                   <td className="px-4 py-3 font-mono text-xs text-slate-400">{product.item_code ?? <span className="text-slate-200">—</span>}</td>
                   <td className={`px-4 py-3 tabular-nums font-semibold ${stock < 0 ? "text-rose-600" : "text-slate-800"}`}>{stock}</td>
                   <CurrentStockCell s={shelf[product.id]} />

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
-import { Link } from "react-router-dom"
+import { Link, useSearchParams } from "react-router-dom"
 import { fetchInventoryEntries, fetchProducts, deleteInventoryEntry } from "../api/inventoryApi"
+import ItemLedger from "../components/ItemLedger"
 
 const formatDate = (value) => {
   const date = new Date(value)
@@ -99,8 +100,7 @@ function ImageModal({ images, onClose }) {
   )
 }
 
-function FullHistoryPage() {
-  const [products, setProducts] = useState([])
+function AllEntries({ products }) {
   const [entries, setEntries] = useState([])
   const [loading, setLoading] = useState(true)
   const [meta, setMeta] = useState({ total: 0, page: 1, limit: 25, totalPages: 1 })
@@ -172,10 +172,6 @@ function FullHistoryPage() {
   }
 
   useEffect(() => {
-    fetchProducts().then(setProducts)
-  }, [])
-
-  useEffect(() => {
     const load = async () => {
       setLoading(true)
       setSelectedIds(new Set())
@@ -208,8 +204,6 @@ function FullHistoryPage() {
 
   return (
     <div className="space-y-4">
-      <h2 className="text-2xl font-bold text-slate-900">Inventory History</h2>
-
       {/* ── Filters ── */}
       <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-2 xl:grid-cols-4">
         <select
@@ -472,6 +466,67 @@ function FullHistoryPage() {
       {/* Fix 4: Image lightbox modal */}
       {lightboxImages && (
         <ImageModal images={lightboxImages} onClose={() => setLightboxImages(null)} />
+      )}
+    </div>
+  )
+}
+
+const TABS = [["item", "By item"], ["all", "All entries"]]
+
+// ?item=<id> opens that item's date-wise history (linked from Inventory).
+function FullHistoryPage() {
+  const [products, setProducts] = useState([])
+  const [error, setError] = useState("")
+  const [params, setParams] = useSearchParams()
+  const tab = params.get("tab") === "all" ? "all" : "item"
+  const itemId = params.get("item") || ""
+
+  useEffect(() => {
+    fetchProducts()
+      .then((data) => setProducts([...data].sort((a, b) => a.name.localeCompare(b.name))))
+      .catch((e) => setError(e.message))
+  }, [])
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-2xl font-bold text-slate-900">Inventory History</h2>
+        <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
+          {TABS.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={tab === key}
+              onClick={() => setParams({ tab: key, ...(itemId ? { item: itemId } : {}) })}
+              className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                tab === key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">Couldn't load items: {error}</div>}
+
+      {tab === "all" ? <AllEntries products={products} /> : (
+        <>
+          <label className="block max-w-xl">
+            <span className="text-sm font-medium text-slate-700">Item / SKU</span>
+            <select
+              value={itemId}
+              onChange={(e) => setParams(e.target.value ? { item: e.target.value } : {})}
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="">Select an item to see its history</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}{p.item_code ? ` (${p.item_code})` : ""}</option>
+              ))}
+            </select>
+          </label>
+          {itemId && <ItemLedger key={itemId} productId={itemId} />}
+        </>
       )}
     </div>
   )

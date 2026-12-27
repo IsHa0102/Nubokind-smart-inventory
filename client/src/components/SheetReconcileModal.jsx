@@ -182,7 +182,7 @@ export default function SheetReconcileModal({ isOpen, onClose, products, recon, 
 
           <p className="text-xs text-slate-400">
             “Use sheet” sets stock to the sheet count plus everything moved since, and logs it in History as a recount.
-            “Keep system” leaves stock alone. A newer count in the sheet reopens the item.
+            Anything logged later but dated before the count won't change stock again. “Keep system” leaves stock alone. A newer count in the sheet reopens the item.
           </p>
         </div>
 

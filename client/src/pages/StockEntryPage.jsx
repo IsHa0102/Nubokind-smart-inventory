@@ -1011,7 +1011,8 @@ function StockEntryPage() {
     payload.append("type", form.type)
     payload.append("quantity", form.quantity)
     payload.append("remarks", form.remarks)
-    payload.append("entry_date", form.entry_date || today)
+    // A recount sets today's stock, so the server stamps it with the current time.
+    payload.append("entry_date", form.type === "adjustment" ? "" : form.entry_date || today)
     if (form.type === "add") payload.append("source", form.source)
     form.images.forEach((image) => payload.append("images", image))
 
@@ -1191,8 +1192,12 @@ function StockEntryPage() {
 
                     <label className="grid gap-2 text-sm font-medium text-slate-700">
                       Date *
-                      <input name="entry_date" type="date" value={form.entry_date} max={today}
-                        onChange={onChange} className="rounded-lg border border-slate-300 px-3 py-2" />
+                      <input name="entry_date" type="date" value={form.type === "adjustment" ? today : form.entry_date} max={today}
+                        disabled={form.type === "adjustment"}
+                        onChange={onChange} className="rounded-lg border border-slate-300 px-3 py-2 disabled:bg-slate-100 disabled:text-slate-500" />
+                      {form.type === "adjustment" && (
+                        <span className="text-xs font-normal text-slate-500">A recount always sets today's stock.</span>
+                      )}
                     </label>
 
                     <div className="grid gap-2">
