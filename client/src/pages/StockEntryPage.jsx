@@ -60,6 +60,7 @@ const PRODUCT_CATALOGUE = [
     image: "https://res.cloudinary.com/dgqcdiyad/image/upload/f_auto,q_auto/v1791794873/ganeshaamazonthumbnail_ayiibb.png",
     items: ["Ganesha Plushie", "Ganesha Thank You Card", "Ganesha Box"],
   },
+  { key: "racket-item",      label: "Tiger Sensory Racket",                   image: null,  items: ["Tiger Sensory Racket"] },
   { key: "cloth-book-item",  label: "My First Book",                          image: "https://res.cloudinary.com/dgqcdiyad/image/upload/q_auto/f_auto/v1779791651/Screenshot_2026-05-26_160139_mnb1vn.png",  items: ["My First Book"] },
   { key: "flashcards-item",  label: "Flashcards",                          image: "https://res.cloudinary.com/dgqcdiyad/image/upload/q_auto/f_auto/v1779791741/Screenshot_2026-05-26_160204_oybf6b.png",  items: ["Flashcards"] },
   { key: "banner-item",      label: "Banner",                              image: "https://res.cloudinary.com/dgqcdiyad/image/upload/q_auto/f_auto/v1779791776/Screenshot_2026-05-26_160213_mhblmx.png",  items: ["Banner"] },

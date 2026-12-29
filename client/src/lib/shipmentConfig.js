@@ -49,6 +49,7 @@ export const COMPONENT_CODES = {
   "Ganesha Plushie":              "PL-CG-PLU",
   "Ganesha Box":                  "PL-CG-BOX",
   "Ganesha Thank You Card":       "PL-CG-TYC",
+  "Tiger Sensory Racket":         "RA-TI-RAC",
   "Plastic Packaging":            "PK-PLA",
   "Corrugation Box":              "PK-BOX-CG",
 }
@@ -149,6 +150,16 @@ export const SHIPMENT_PRODUCTS = [
     image: "https://res.cloudinary.com/dgqcdiyad/image/upload/f_auto,q_auto/v1791794873/ganeshaamazonthumbnail_ayiibb.png",
     variants: null,
     fixedItems: ["Ganesha Plushie", "Ganesha Thank You Card", "Ganesha Box"],
+    autoDeducts: [],
+  },
+  {
+    key: "racket",
+    label: "Tiger Sensory Racket",
+    masterId: "RA-TI-1",
+    image: null,
+    variants: null,
+    // No box or thank-you card item exists yet; add them here when they do.
+    fixedItems: ["Tiger Sensory Racket"],
     autoDeducts: [],
   },
   {

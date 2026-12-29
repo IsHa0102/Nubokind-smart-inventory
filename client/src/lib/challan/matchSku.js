@@ -33,6 +33,7 @@ const skuByCode = () => new Map(listShippableSkus().map((s) => [s.code.toUpperCa
 // Order matters: "High Contrast Sensory Kit" must win over "flashcards", and
 // Kiko ("Koala Wrist-Fit … Teether") over the generic Ele "teether ring".
 const PRODUCT_RULES = [
+  { sku: "racket",   re: /racket|\btiger\b/ },
   { sku: "mat",      re: /sensory mat|play mat|baby mat/ },
   { sku: "newborn",  re: /sensory kit|montessori|gift set|learning kit/ },
   { sku: "fb-combo", re: /flash ?cards?|flashcard/ },

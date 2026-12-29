@@ -51,6 +51,8 @@ export const SHEET_COLUMN_MAP = {
   "sensory matt box":              "MA-SA-BOX",
   "ganesh toy":                    "PL-CG-PLU",
   "ganesh box":                    "PL-CG-BOX",
+  "tennis racket":                 "RA-TI-RAC",
+  "tiger sensory racket":          "RA-TI-RAC",
 }
 
 const HEADER_ROW_MARKER = "product count"
