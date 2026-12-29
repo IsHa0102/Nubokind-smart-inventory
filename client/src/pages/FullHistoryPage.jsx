@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { Link, useSearchParams } from "react-router-dom"
 import { fetchInventoryEntries, fetchProducts, deleteInventoryEntry } from "../api/inventoryApi"
 import ItemLedger from "../components/ItemLedger"
+import ItemPicker from "../components/ItemPicker"
 
 const formatDate = (value) => {
   const date = new Date(value)
@@ -206,16 +207,13 @@ function AllEntries({ products }) {
     <div className="space-y-4">
       {/* ── Filters ── */}
       <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-2 xl:grid-cols-4">
-        <select
+        <ItemPicker
+          products={products}
           value={filters.productId}
-          onChange={(e) => updateFilter("productId", e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        >
-          <option value="">All products</option>
-          {products.map((item) => (
-            <option key={item.id} value={item.id}>{item.name}</option>
-          ))}
-        </select>
+          onChange={(id) => updateFilter("productId", id)}
+          placeholder="All products (type to search)"
+          ariaLabel="Filter by product"
+        />
 
         <select
           value={filters.type}
@@ -512,19 +510,16 @@ function FullHistoryPage() {
 
       {tab === "all" ? <AllEntries products={products} /> : (
         <>
-          <label className="block max-w-xl">
-            <span className="text-sm font-medium text-slate-700">Item / SKU</span>
-            <select
+          <div className="max-w-xl">
+            <label htmlFor="history-item" className="mb-1 block text-sm font-medium text-slate-700">Item / SKU</label>
+            <ItemPicker
+              id="history-item"
+              products={products}
               value={itemId}
-              onChange={(e) => setParams(e.target.value ? { item: e.target.value } : {})}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="">Select an item to see its history</option>
-              {products.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}{p.item_code ? ` (${p.item_code})` : ""}</option>
-              ))}
-            </select>
-          </label>
+              onChange={(id) => setParams(id ? { item: id } : {})}
+              placeholder="Type a name or item code to search"
+            />
+          </div>
           {itemId && <ItemLedger key={itemId} productId={itemId} />}
         </>
       )}
